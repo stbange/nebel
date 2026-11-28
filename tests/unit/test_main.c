@@ -802,7 +802,16 @@ static void test_app_and_lua_bridge(void) {
     NebelLuaBridge lua;
     CHECK(nebel_lua_init(&lua, &app));
     CHECK(nebel_lua_reload(&lua));
+    CHECK(nebel_lua_apply_preset(&lua, "White Stillness"));
+    CHECK(!app.layers[0].params.struct_procedural && !app.layers[0].params.struct_texture);
+    CHECK(nebel_lua_apply_preset(&lua, "Birch Silence"));
+    CHECK(app.layers[0].params.struct_procedural && !app.layers[0].params.struct_texture);
+    CHECK(nebel_lua_apply_preset(&lua, "Autumn Veil"));
+    CHECK(app.layers[0].params.struct_procedural && app.layers[0].params.struct_texture);
+    CHECK(nebel_lua_apply_preset(&lua, "River Drift"));
+    CHECK(app.layers[0].params.height_falloff > 3.0f);
     CHECK(nebel_lua_apply_preset(&lua, "Morning Valley"));
+    CHECK(app.layers[0].params.struct_procedural && app.layers[0].params.struct_texture);
     CHECK(!nebel_lua_apply_preset(&lua, "Nonexistent Preset"));
 
     /* Exercise Lua API surface directly */
@@ -995,6 +1004,11 @@ static void test_app_and_lua_bridge(void) {
         "for k, v in pairs(en) do\n"
         "  assert(type(de[k]) == 'string' and #de[k] > 0, 'Missing DE key: ' .. k)\n"
         "  assert(type(pl[k]) == 'string' and #pl[k] > 0, 'Missing PL key: ' .. k)\n"
+        "end\n"
+        "local pr = require('presets')\n"
+        "assert(#pr.order >= 8)\n"
+        "for _, pn in ipairs(pr.order) do\n"
+        "  assert(pr.presets[pn] and en[pr.label_keys[pn]] and en[pr.tip_keys[pn]], 'Invalid preset: ' .. pn)\n"
         "end\n"
         "i18n.set_lang('de'); assert(i18n.lang() == 'de'); assert(i18n.cycle() == 'pl'); assert(i18n.cycle() == 'en')\n";
     CHECK(nebel_lua_eval(&lua, v3_lua));

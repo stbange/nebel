@@ -67,6 +67,10 @@ return {
     preset_woodland = "Waldnebel",
     preset_wildlife = "Gegenlicht",
     preset_overcast = "Trüber Tag",
+    preset_birch = "Birkennebel",
+    preset_autumn = "Herbstlicht",
+    preset_stillness = "Weiße Stille",
+    preset_river = "Flussnebel",
 
     tab_tools = "Pinsel",
     tab_fog = "Nebel",
@@ -135,6 +139,14 @@ return {
     tip_grain = "Passt natürliches Kamerarauschen an den Nebel an",
     tip_warmth = "Nebelton von kühlem Morgenblau bis warmem Goldlicht",
     tip_preset = "Fotografen-Vorlage anwenden (danach Rendern klicken)",
+    tip_preset_valley = "Morgental: kühler, tief im Tal liegender Morgennebel mit sanfter Morgensonne",
+    tip_preset_woodland = "Waldnebel: feine, organische Schwaden zwischen Baumstämmen",
+    tip_preset_wildlife = "Gegenlicht: warmes goldenes Streiflicht und markante Sonnenstrahlen",
+    tip_preset_overcast = "Trüber Tag: dichter, gedämpfter Schiefernebel für bedeckte Tage",
+    tip_preset_birch = "Birkennebel (Stil Felix Wesch): ruhiger, malerischer Waldschleier mit sanft aufgehellten Schatten",
+    tip_preset_autumn = "Herbstlicht (Stil Felix Wesch): warmes, leuchtendes Pastelllicht mit zarten Herbstschwaden",
+    tip_preset_stillness = "Weiße Stille (Stil Felix Wesch): minimalistischer High-Key-Nebel für Wasser, Schnee & Schwäne",
+    tip_preset_river = "Flussnebel (Stil Felix Wesch): kühler, tiefliegender Talnebel mit klarer Nebelobergrenze",
 
     -- 4-Schritte-Anleitung
     tut_title = "Kurzanleitung",

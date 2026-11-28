@@ -251,7 +251,7 @@ local function draw_desktop_sidebar(vw, vh)
 
     -- Hardware Tier + Quality Selector (Fast / Studio / Ultra)
     nebel.ui.label(sx + pad, y, i18n.t("sec_quality"), 0.60, 0.66, 0.74, 1.0)
-    y = y + 17
+    y = y + 16
     local cur_q = nebel.render.quality()
     local q_list = {
         { id = "fast",   key = "q_fast" },
@@ -260,108 +260,111 @@ local function draw_desktop_sidebar(vw, vh)
     }
     local qw = (iw - 8) / 3
     for i, q in ipairs(q_list) do
-        if nebel.ui.button(90 + i, sx + pad + (i - 1) * (qw + 4), y, qw, 22, i18n.t(q.key), cur_q == q.id, -1) then
+        if nebel.ui.button(90 + i, sx + pad + (i - 1) * (qw + 4), y, qw, 21, i18n.t(q.key), cur_q == q.id, -1) then
             nebel.render.set_quality(q.id)
         end
         tip("tip_quality")
     end
-    y = y + 27
+    y = y + 25
 
     -- Tools row + AutoLock brush depth toggle
     nebel.ui.label(sx + pad, y, i18n.t("sec_tools"), 0.60, 0.66, 0.74, 1.0)
     local auto_lock = nebel.brush.get_auto_depth()
-    if nebel.ui.button(115, sx + sw - pad - 82, y - 4, 82, 20, i18n.t("btn_autolock"), auto_lock, -1) then
+    if nebel.ui.button(115, sx + sw - pad - 82, y - 4, 82, 19, i18n.t("btn_autolock"), auto_lock, -1) then
         nebel.brush.set_auto_depth(not auto_lock)
         nebel.view.set_status((not auto_lock) and i18n.t("status_autolock_on") or i18n.t("status_autolock_off"))
     end
     tip("tip_autolock")
-    y = y + 18
+    y = y + 17
 
     local cur_tool = nebel.brush.get_tool()
     local tw = (iw - 12) / 4
     for i, t in ipairs(tools.tools) do
-        if nebel.ui.button(100 + i, sx + pad + (i - 1) * (tw + 4), y, tw, 24, i18n.t(t.label_key), cur_tool == t.id, -1) then
+        if nebel.ui.button(100 + i, sx + pad + (i - 1) * (tw + 4), y, tw, 23, i18n.t(t.label_key), cur_tool == t.id, -1) then
             nebel.brush.set_tool(t.id)
         end
         tip(t.tip_key)
     end
-    y = y + 28
+    y = y + 27
 
     -- When viewing Depth Map (D), expose Closer / Farther depth touch-up brushes!
     if nebel.view.show_depth() then
         local dtw = (iw - 6) / 2
         for i, dt in ipairs(tools.depth_tools) do
-            if nebel.ui.button(110 + i, sx + pad + (i - 1) * (dtw + 6), y, dtw, 22, i18n.t(dt.label_key), cur_tool == dt.id, -1) then
+            if nebel.ui.button(110 + i, sx + pad + (i - 1) * (dtw + 6), y, dtw, 21, i18n.t(dt.label_key), cur_tool == dt.id, -1) then
                 nebel.brush.set_tool(dt.id)
             end
             tip(dt.tip_key)
         end
-        y = y + 26
+        y = y + 25
     end
 
     -- Brush size, opacity, soft edge & Paintable Zone dotted overlay checkbox
-    local rad, c1 = nebel.ui.slider(120, sx + pad, y, iw, 24, i18n.t("sl_brush_size"), nebel.brush.get_radius(), 0.01, 0.40)
+    local rad, c1 = nebel.ui.slider(120, sx + pad, y, iw, 23, i18n.t("sl_brush_size"), nebel.brush.get_radius(), 0.01, 0.40)
     tip("tip_brush_size")
     if c1 then nebel.brush.set_radius(rad) end
-    y = y + 25
-    local op, c2 = nebel.ui.slider(121, sx + pad, y, iw, 24, i18n.t("sl_opacity"), nebel.brush.get_opacity(), 0.05, 1.0)
+    y = y + 24
+    local op, c2 = nebel.ui.slider(121, sx + pad, y, iw, 23, i18n.t("sl_opacity"), nebel.brush.get_opacity(), 0.05, 1.0)
     tip("tip_opacity")
     if c2 then nebel.brush.set_opacity(op) end
-    y = y + 25
-    local sf, c3 = nebel.ui.slider(122, sx + pad, y, iw, 24, i18n.t("sl_softness"), nebel.brush.get_softness(), 0.0, 1.0)
+    y = y + 24
+    local sf, c3 = nebel.ui.slider(122, sx + pad, y, iw, 23, i18n.t("sl_softness"), nebel.brush.get_softness(), 0.0, 1.0)
     tip("tip_softness")
     if c3 then nebel.brush.set_softness(sf) end
-    y = y + 25
+    y = y + 24
     local show_z = nebel.view.show_zone()
     if nebel.ui.checkbox(123, sx + pad, y, iw, 20, i18n.t("chk_paint_zone"), show_z) then
         nebel.view.set_show_zone(not show_z)
     end
     tip("tip_paint_zone")
-    y = y + 23
+    y = y + 22
 
     -- Layers section
     nebel.ui.label(sx + pad, y, i18n.t("sec_layers"), 0.60, 0.66, 0.74, 1.0)
-    if nebel.ui.button(140, sx + sw - pad - 58, y - 4, 58, 20, i18n.t("btn_add_layer"), false, -1) then
+    if nebel.ui.button(140, sx + sw - pad - 58, y - 4, 58, 19, i18n.t("btn_add_layer"), false, -1) then
         pipeline.add_named_layer()
     end
     tip("tip_add_layer")
-    y = y + 17
+    y = y + 16
 
     local lcount = nebel.layers.count()
     local active = nebel.layers.active()
     for i = 1, math.min(lcount, 3) do
         local name = nebel.layers.name(i) or ("Layer " .. i)
         local vis = (nebel.layers.get(i, "visible") or 1) >= 0.5
-        if nebel.ui.button(150 + i, sx + pad, y, iw - 86, 21, name, i == active, -1) then
+        if nebel.ui.button(150 + i, sx + pad, y, iw - 86, 20, name, i == active, -1) then
             nebel.layers.select(i)
         end
-        if nebel.ui.button(155 + i, sx + pad + iw - 82, y, 24, 21, vis and "V" or "-", vis, -1) then
+        if nebel.ui.button(155 + i, sx + pad + iw - 82, y, 24, 20, vis and "V" or "-", vis, -1) then
             nebel.layers.set(i, "visible", vis and 0 or 1)
         end
-        if nebel.ui.button(160 + i, sx + pad + iw - 54, y, 24, 21, "C", false, -1) then
+        if nebel.ui.button(160 + i, sx + pad + iw - 54, y, 24, 20, "C", false, -1) then
             nebel.layers.clear(i)
         end
-        if lcount > 1 and nebel.ui.button(170 + i, sx + pad + iw - 26, y, 24, 21, "X", false, -1) then
+        if lcount > 1 and nebel.ui.button(170 + i, sx + pad + iw - 26, y, 24, 20, "X", false, -1) then
             nebel.layers.remove(i)
         end
-        y = y + 23
+        y = y + 22
     end
-    y = y + 3
+    y = y + 2
+
+    local preset_rows = math.max(1, math.ceil(#presets.order / 2))
+    local preset_reserve = 21 + preset_rows * 23
 
     -- Physics sliders for active layer
     if lcount > 0 then
         nebel.ui.label(sx + pad, y, i18n.t("sec_atmosphere"), 0.60, 0.66, 0.74, 1.0)
-        if nebel.ui.button(184, sx + sw - pad - 126, y - 4, 56, 20, i18n.t("btn_seed"), false, -1) then
+        if nebel.ui.button(184, sx + sw - pad - 126, y - 4, 56, 19, i18n.t("btn_seed"), false, -1) then
             local cur = nebel.layers.get(active, "noise_seed") or 1337
             nebel.layers.set(active, "noise_seed", ((cur * 1664525 + 1013904223) % 9000) + 1)
             nebel.view.set_status(i18n.t("status_seed"))
         end
         tip("tip_seed")
-        if nebel.ui.button(185, sx + sw - pad - 66, y - 4, 66, 20, i18n.t("btn_skytint"), false, -1) then
+        if nebel.ui.button(185, sx + sw - pad - 66, y - 4, 66, 19, i18n.t("btn_skytint"), false, -1) then
             nebel.view.sample_airlight(-1, -1)
         end
         tip("tip_skytint")
-        y = y + 17
+        y = y + 16
 
         -- Volumetric fog structure toggles: Option A (3D Billows) & Option B (Fine Wisps)
         local cbw = (iw - 6) / 2
@@ -377,10 +380,11 @@ local function draw_desktop_sidebar(vw, vh)
         tip("tip_struct_tex")
         y = y + 22
 
+        local slider_limit = vh - preset_reserve - 4
         for i, sl in ipairs(pipeline.sliders) do
-            if y + 24 > vh - 88 then break end
+            if y + 23 > slider_limit then break end
             local val = nebel.layers.get(active, sl.key) or sl.min
-            local nv, ch = nebel.ui.slider(200 + i, sx + pad, y, iw, 24, i18n.t(sl.label_key), val, sl.min, sl.max)
+            local nv, ch = nebel.ui.slider(200 + i, sx + pad, y, iw, 23, i18n.t(sl.label_key), val, sl.min, sl.max)
             tip(sl.tip_key)
             if ch then
                 nebel.layers.set(active, sl.key, nv)
@@ -388,25 +392,26 @@ local function draw_desktop_sidebar(vw, vh)
                     nebel.brush.set_auto_depth(false)
                 end
             end
-            y = y + 25
+            y = y + 24
         end
 
-        if y + 24 <= vh - 86 then
+        if y + 23 <= slider_limit then
             local ar = nebel.layers.get(active, "airlight_r") or 0.78
             local ab = nebel.layers.get(active, "airlight_b") or 0.88
             local warmth = math.max(0.0, math.min(1.0, (ar - ab + 0.35) / 0.70))
-            local nw, cw = nebel.ui.slider(240, sx + pad, y, iw, 24, i18n.t("sl_warmth"), warmth, 0.0, 1.0)
+            local nw, cw = nebel.ui.slider(240, sx + pad, y, iw, 23, i18n.t("sl_warmth"), warmth, 0.0, 1.0)
             tip("tip_warmth")
             if cw then
                 nebel.layers.set(active, "airlight_r", 0.68 + 0.30 * nw)
                 nebel.layers.set(active, "airlight_g", 0.78 + 0.08 * nw)
                 nebel.layers.set(active, "airlight_b", 0.94 - 0.34 * nw)
             end
+            y = y + 24
         end
     end
 
-    -- Presets at bottom of sidebar
-    local py = math.max(y + 4, vh - 84)
+    -- Presets at bottom of sidebar (2-column grid adapts to preset count)
+    local py = math.max(y + 4, vh - preset_reserve)
     nebel.ui.label(sx + pad, py, i18n.t("sec_presets"), 0.60, 0.66, 0.74, 1.0)
     py = py + 15
     local pw = (iw - 6) / 2
@@ -414,10 +419,10 @@ local function draw_desktop_sidebar(vw, vh)
         local col = (i - 1) % 2
         local row = math.floor((i - 1) / 2)
         local plbl = i18n.t(presets.label_keys[pname] or pname)
-        if nebel.ui.button(300 + i, sx + pad + col * (pw + 6), py + row * 26, pw, 22, plbl, false, -1) then
+        if nebel.ui.button(300 + i, sx + pad + col * (pw + 6), py + row * 23, pw, 20, plbl, false, -1) then
             presets.apply(pname)
         end
-        tip("tip_preset")
+        tip((presets.tip_keys and presets.tip_keys[pname]) or "tip_preset")
     end
 end
 
@@ -492,18 +497,20 @@ local function draw_mobile_drawer(vw, vh)
         local h, ch = nebel.ui.slider(443, 20 + half, cy + 70, half, 34, i18n.t("sl_fluid_flow"), nebel.layers.get(active, "fluid_flow") or 0.65, 0.0, 1.0)
         if ch then nebel.layers.set(active, "fluid_flow", h) end
     elseif M.mobile_tab == "layers" then
-        if nebel.ui.button(450, 10, cy, 86, 38, i18n.t("btn_add_layer"), false, -1) then
+        if nebel.ui.button(450, 10, cy, 86, 32, i18n.t("btn_add_layer"), false, -1) then
             pipeline.add_named_layer()
         end
         for i = 1, math.min(nebel.layers.count(), 3) do
-            if nebel.ui.button(450 + i, 102 + (i - 1) * 90, cy, 84, 38, nebel.layers.name(i) or ("L" .. i), i == active, -1) then
+            if nebel.ui.button(450 + i, 102 + (i - 1) * 90, cy, 84, 32, nebel.layers.name(i) or ("L" .. i), i == active, -1) then
                 nebel.layers.select(i)
             end
         end
         local pw = (vw - 34) / 4
         for i, pname in ipairs(presets.order) do
+            local col = (i - 1) % 4
+            local row = math.floor((i - 1) / 4)
             local plbl = i18n.t(presets.label_keys[pname] or pname)
-            if nebel.ui.button(460 + i, 8 + (i - 1) * (pw + 6), cy + 48, pw, 36, plbl:match("^%S+") or plbl, false, -1) then
+            if nebel.ui.button(460 + i, 8 + col * (pw + 6), cy + 38 + row * 34, pw, 30, plbl:match("^%S+") or plbl, false, -1) then
                 presets.apply(pname)
             end
         end

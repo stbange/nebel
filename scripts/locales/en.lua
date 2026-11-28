@@ -67,6 +67,10 @@ return {
     preset_woodland = "Woodland Mist",
     preset_wildlife = "Backlit Wildlife",
     preset_overcast = "Moody Overcast",
+    preset_birch = "Birch Silence",
+    preset_autumn = "Autumn Veil",
+    preset_stillness = "White Stillness",
+    preset_river = "River Drift",
 
     tab_tools = "Tools",
     tab_fog = "Fog",
@@ -135,6 +139,14 @@ return {
     tip_grain = "Match natural camera sensor grain over fogged regions",
     tip_warmth = "Shift airlight tint from cool morning blue to golden sunrise",
     tip_preset = "Apply photographer atmosphere preset (click Render to compute)",
+    tip_preset_valley = "Morning Valley: cool low-lying sunrise mist hugging valley hollows",
+    tip_preset_woodland = "Woodland Mist: organic curling wisps threading between forest trunks",
+    tip_preset_wildlife = "Backlit Wildlife: dramatic golden-hour rim glow & crepuscular sunbeams",
+    tip_preset_overcast = "Moody Overcast: heavy muted slate-grey mist for overcast days",
+    tip_preset_birch = "Birch Silence (Felix Wesch style): quiet enveloping woodland veil & softly lifted shadows",
+    tip_preset_autumn = "Autumn Veil (Felix Wesch style): luminous pastel morning glow & delicate autumn wisps",
+    tip_preset_stillness = "White Stillness (Felix Wesch style): minimalist high-key white mist for water, snow & silence",
+    tip_preset_river = "River Drift (Felix Wesch style): cool low-ceiling valley mist flowing slowly along rivers",
 
     -- 4-Step Tutorial Modal
     tut_title = "Quick-Start Guide",

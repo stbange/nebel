@@ -67,6 +67,10 @@ return {
     preset_woodland = "Leśna mgła",
     preset_wildlife = "Pod słońce",
     preset_overcast = "Pochmurny dzień",
+    preset_birch = "Brzozy we mgle",
+    preset_autumn = "Jesienny welon",
+    preset_stillness = "Biała cisza",
+    preset_river = "Mgła rzeczna",
 
     tab_tools = "Pędzel",
     tab_fog = "Mgła",
@@ -135,6 +139,14 @@ return {
     tip_grain = "Dopasowuje naturalne ziarno matrycy aparatu na mgle",
     tip_warmth = "Barwa światła od chłodnego poranka po złoty wschód",
     tip_preset = "Zastosuj gotowy profil fotografa (następnie kliknij Renderuj)",
+    tip_preset_valley = "Poranna dolina: chłodna, nisko zalegająca mgła poranna w dolinach",
+    tip_preset_woodland = "Leśna mgła: naturalne pasma wijące się między pniami drzew",
+    tip_preset_wildlife = "Pod słońce: złote podświetlenie i wyraźne promienie słońca",
+    tip_preset_overcast = "Pochmurny dzień: ciężka, stonowana szara mgła na pochmurną pogodę",
+    tip_preset_birch = "Brzozy we mgle (styl Felix Wesch): spokojny, malarski welon leśny i miękkie cienie",
+    tip_preset_autumn = "Jesienny welon (styl Felix Wesch): ciepły pastelowy blask poranka i delikatne smugi",
+    tip_preset_stillness = "Biała cisza (styl Felix Wesch): minimalistyczna biała mgła high-key nad wodą i śniegiem",
+    tip_preset_river = "Mgła rzeczna (styl Felix Wesch): chłodna, nisko zawieszona mgła płynąca doliną rzeki",
 
     -- Samouczek w 4 krokach
     tut_title = "Szybki przewodnik",
