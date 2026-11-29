@@ -167,3 +167,32 @@ void nebel_brush_stroke_envelope(uint8_t *mask, const uint8_t *backup, uint8_t *
         }
     }
 }
+
+void nebel_brush_linear_gradient(uint8_t *mask, const uint8_t *backup, int w, int h,
+                                 float x0, float y0, float x1, float y1,
+                                 float opacity, bool erase) {
+    if (!mask || !backup || w <= 0 || h <= 0) return;
+    opacity = clampf(opacity, 0.02f, 1.0f);
+    float dx = x1 - x0;
+    float dy = y1 - y0;
+    float len2 = dx * dx + dy * dy;
+    if (len2 < 1e-6f) {
+        dx = 0.0f; dy = -0.25f; len2 = dy * dy;
+    }
+    float inv_len2 = 1.0f / len2;
+    for (int y = 0; y < h; y++) {
+        float v = ((float)y + 0.5f) / (float)h;
+        for (int x = 0; x < w; x++) {
+            float u = ((float)x + 0.5f) / (float)w;
+            float proj = ((u - x0) * dx + (v - y0) * dy) * inv_len2;
+            float t = clampf(proj, 0.0f, 1.0f);
+            /* Full strength at (x0,y0), smooth Hermite fade to 0 at (x1,y1) */
+            float falloff = 1.0f - (t * t * (3.0f - 2.0f * t));
+            float a = falloff * opacity;
+            size_t idx = (size_t)y * (size_t)w + (size_t)x;
+            float base = (float)backup[idx] / 255.0f;
+            float next = erase ? base * (1.0f - a) : (base + a * (1.0f - base));
+            mask[idx] = (uint8_t)(clampf(next, 0.0f, 1.0f) * 255.0f + 0.5f);
+        }
+    }
+}

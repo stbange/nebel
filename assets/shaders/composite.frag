@@ -15,8 +15,10 @@ uniform float u_split_pos;
 uniform float u_show_depth;
 uniform float u_show_mask;
 uniform float u_show_zone;
+uniform float u_show_before;
 uniform float u_mask_depth_min;
 uniform float u_mask_depth_max;
+uniform float u_mask_depth_feather;
 uniform vec2  u_sun_pos;
 uniform float u_god_rays;
 
@@ -34,7 +36,8 @@ float hash12(vec2 p) {
 }
 
 vec3 apply_paintable_zone_dots(vec3 srgb, float d_here, float pr) {
-    float d_enter = smoothstep(u_mask_depth_min - 0.03, u_mask_depth_min + 0.06, d_here);
+    float df = max(0.02, u_mask_depth_feather);
+    float d_enter = smoothstep(u_mask_depth_min - df * 0.33, u_mask_depth_min + df * 0.67, d_here);
     float d_exit = (u_mask_depth_max < 0.985)
         ? (1.0 - smoothstep(u_mask_depth_max - 0.08, u_mask_depth_max + 0.04, d_here))
         : 1.0;
@@ -71,6 +74,11 @@ void main() {
     }
 
     vec3 orig = texture(u_orig, v_uv).rgb;
+    if (u_show_before > 0.5) {
+        frag_color = vec4(linear_to_srgb(orig), 1.0);
+        return;
+    }
+
     vec4 fog = texture(u_fog, v_uv);
     vec3 bloom = texture(u_bloom, v_uv).rgb;
 
@@ -114,7 +122,7 @@ void main() {
         if (v_uv.x < u_split_pos) {
             col = orig;
         }
-        if (abs(v_uv.x - u_split_pos) < 0.0022) {
+        if (abs(v_uv.x - u_split_pos) < 0.0020) {
             frag_color = vec4(0.95, 0.97, 1.0, 1.0);
             return;
         }
@@ -131,7 +139,8 @@ void main() {
     /* Interactive Mark Mode overlay: translucent depth-aware cyan fog mask + emerald protect mask */
     if (u_show_mask > 0.5 && !on_before_side) {
         float m = texture(u_mask_vis, v_uv).r;
-        float d_in = smoothstep(u_mask_depth_min - 0.03, u_mask_depth_min + 0.06, d_here);
+        float df = max(0.02, u_mask_depth_feather);
+        float d_in = smoothstep(u_mask_depth_min - df * 0.33, u_mask_depth_min + df * 0.67, d_here);
         float d_out = (u_mask_depth_max < 0.985)
             ? (1.0 - smoothstep(u_mask_depth_max - 0.08, u_mask_depth_max + 0.04, d_here))
             : 1.0;

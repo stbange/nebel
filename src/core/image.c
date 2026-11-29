@@ -1,6 +1,7 @@
 #include "core/image.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -82,6 +83,19 @@ bool nebel_image_from_rgba8(NebelImage *img, const uint8_t *rgba8, int width, in
     return true;
 }
 
+bool nebel_image_from_rgba16(NebelImage *img, const uint16_t *rgba16, int width, int height) {
+    if (!img || !rgba16) return false;
+    if (!nebel_image_alloc(img, width, height)) return false;
+    size_t n = (size_t)width * (size_t)height;
+    for (size_t i = 0; i < n; i++) {
+        img->rgba[i * 4 + 0] = nebel_srgb_to_linear((float)rgba16[i * 4 + 0] / 65535.0f);
+        img->rgba[i * 4 + 1] = nebel_srgb_to_linear((float)rgba16[i * 4 + 1] / 65535.0f);
+        img->rgba[i * 4 + 2] = nebel_srgb_to_linear((float)rgba16[i * 4 + 2] / 65535.0f);
+        img->rgba[i * 4 + 3] = (float)rgba16[i * 4 + 3] / 65535.0f;
+    }
+    return true;
+}
+
 void nebel_image_to_rgba8(const NebelImage *img, uint8_t *out_rgba8) {
     if (!img || !img->rgba || !out_rgba8) return;
     size_t n = (size_t)img->width * (size_t)img->height;
@@ -93,13 +107,230 @@ void nebel_image_to_rgba8(const NebelImage *img, uint8_t *out_rgba8) {
     }
 }
 
+bool nebel_image_apply_orientation(NebelImage *img, int orientation) {
+    if (!img || !img->rgba || img->width <= 0 || img->height <= 0) return false;
+    if (orientation <= 1 || orientation > 8) return true;
+    int sw = img->width, sh = img->height;
+    bool swap_wh = (orientation >= 5);
+    int dw = swap_wh ? sh : sw;
+    int dh = swap_wh ? sw : sh;
+    NebelImage dst = {0};
+    if (!nebel_image_alloc(&dst, dw, dh)) return false;
+    for (int y = 0; y < sh; y++) {
+        for (int x = 0; x < sw; x++) {
+            int dx = x, dy = y;
+            if (orientation == 2)      { dx = sw - 1 - x; dy = y; }
+            else if (orientation == 3) { dx = sw - 1 - x; dy = sh - 1 - y; }
+            else if (orientation == 4) { dx = x;          dy = sh - 1 - y; }
+            else if (orientation == 5) { dx = y;          dy = x; }
+            else if (orientation == 6) { dx = sh - 1 - y; dy = x; }
+            else if (orientation == 7) { dx = sh - 1 - y; dy = sw - 1 - x; }
+            else                       { dx = y;          dy = sw - 1 - x; }
+            memcpy(&dst.rgba[((size_t)dy * (size_t)dw + (size_t)dx) * 4u],
+                   &img->rgba[((size_t)y * (size_t)sw + (size_t)x) * 4u],
+                   4u * sizeof(float));
+        }
+    }
+    nebel_image_free(img);
+    *img = dst;
+    return true;
+}
+
+static uint16_t rd_u16(const uint8_t *p, bool be) {
+    return be ? (uint16_t)(((uint16_t)p[0] << 8) | p[1])
+              : (uint16_t)(((uint16_t)p[1] << 8) | p[0]);
+}
+
+static uint32_t rd_u32(const uint8_t *p, bool be) {
+    return be ? (((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3])
+              : (((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0]);
+}
+
+static uint32_t rd_tiff_val(const uint8_t *base, size_t len, uint16_t type,
+                            uint32_t count, const uint8_t *val_field, bool be, uint32_t idx) {
+    size_t elem_sz = (type == 3) ? 2u : 4u;
+    const uint8_t *src = val_field;
+    if ((size_t)count * elem_sz > 4u) {
+        uint32_t off = rd_u32(val_field, be);
+        if ((size_t)off + ((size_t)idx + 1u) * elem_sz > len) return 0u;
+        src = base + off + (size_t)idx * elem_sz;
+    } else {
+        if (((size_t)idx + 1u) * elem_sz > 4u) return 0u;
+        src = val_field + (size_t)idx * elem_sz;
+    }
+    return (type == 3) ? (uint32_t)rd_u16(src, be) : rd_u32(src, be);
+}
+
+static int parse_jpeg_exif_orientation(const uint8_t *bytes, size_t len) {
+    if (!bytes || len < 16u || bytes[0] != 0xFFu || bytes[1] != 0xD8u) return 1;
+    size_t pos = 2u;
+    while (pos + 4u <= len && bytes[pos] == 0xFFu) {
+        uint8_t marker = bytes[pos + 1u];
+        if (marker == 0xDAu || marker == 0xD9u) break;
+        uint16_t seg_len = rd_u16(bytes + pos + 2u, true);
+        if (seg_len < 2u || pos + 2u + seg_len > len) break;
+        if (marker == 0xE1u && seg_len >= 16u &&
+            memcmp(bytes + pos + 4u, "Exif\0\0", 6u) == 0) {
+            const uint8_t *tiff = bytes + pos + 10u;
+            size_t tlen = (size_t)seg_len - 8u;
+            bool be = (tiff[0] == 'M' && tiff[1] == 'M');
+            bool le = (tiff[0] == 'I' && tiff[1] == 'I');
+            if ((be || le) && rd_u16(tiff + 2u, be) == 42u) {
+                uint32_t ifd = rd_u32(tiff + 4u, be);
+                if ((size_t)ifd + 2u <= tlen) {
+                    uint16_t ntags = rd_u16(tiff + ifd, be);
+                    for (uint16_t i = 0; i < ntags; i++) {
+                        size_t e = (size_t)ifd + 2u + (size_t)i * 12u;
+                        if (e + 12u > tlen) break;
+                        if (rd_u16(tiff + e, be) == 0x0112u) {
+                            int ori = (int)rd_u16(tiff + e + 8u, be);
+                            return (ori >= 1 && ori <= 8) ? ori : 1;
+                        }
+                    }
+                }
+            }
+        }
+        pos += 2u + (size_t)seg_len;
+    }
+    return 1;
+}
+
+static bool decode_tiff_memory(NebelImage *img, const uint8_t *bytes, size_t len) {
+    if (!bytes || len < 16u) return false;
+    bool be = (bytes[0] == 'M' && bytes[1] == 'M');
+    bool le = (bytes[0] == 'I' && bytes[1] == 'I');
+    if ((!be && !le) || rd_u16(bytes + 2u, be) != 42u) return false;
+
+    uint32_t ifd = rd_u32(bytes + 4u, be);
+    if ((size_t)ifd + 2u > len) return false;
+    uint16_t ntags = rd_u16(bytes + ifd, be);
+
+    uint32_t w = 0, h = 0, bps = 8, comp = 1, spp = 3, rps = 0, orient = 1;
+    uint16_t off_type = 4, bc_type = 4;
+    uint32_t off_cnt = 0, bc_cnt = 0;
+    const uint8_t *off_field = NULL, *bc_field = NULL;
+
+    for (uint16_t i = 0; i < ntags; i++) {
+        size_t e = (size_t)ifd + 2u + (size_t)i * 12u;
+        if (e + 12u > len) return false;
+        uint16_t tag = rd_u16(bytes + e, be);
+        uint16_t type = rd_u16(bytes + e + 2u, be);
+        uint32_t cnt = rd_u32(bytes + e + 4u, be);
+        const uint8_t *vf = bytes + e + 8u;
+        if (tag == 256) w = rd_tiff_val(bytes, len, type, cnt, vf, be, 0);
+        else if (tag == 257) h = rd_tiff_val(bytes, len, type, cnt, vf, be, 0);
+        else if (tag == 258) bps = rd_tiff_val(bytes, len, type, cnt, vf, be, 0);
+        else if (tag == 259) comp = rd_tiff_val(bytes, len, type, cnt, vf, be, 0);
+        else if (tag == 273) { off_type = type; off_cnt = cnt; off_field = vf; }
+        else if (tag == 274) orient = rd_tiff_val(bytes, len, type, cnt, vf, be, 0);
+        else if (tag == 277) spp = rd_tiff_val(bytes, len, type, cnt, vf, be, 0);
+        else if (tag == 278) rps = rd_tiff_val(bytes, len, type, cnt, vf, be, 0);
+        else if (tag == 279) { bc_type = type; bc_cnt = cnt; bc_field = vf; }
+    }
+
+    if (w == 0 || h == 0 || w > NEBEL_MAX_IMAGE_DIM || h > NEBEL_MAX_IMAGE_DIM) return false;
+    if ((bps != 8u && bps != 16u) || (spp != 3u && spp != 4u)) return false;
+    if (comp != 1u && comp != 8u && comp != 32946u) return false;
+    if (!off_field || !bc_field || off_cnt == 0u || bc_cnt < off_cnt) return false;
+    if (rps == 0u) rps = h;
+
+    if (!nebel_image_alloc(img, (int)w, (int)h)) return false;
+    size_t row_bytes = (size_t)w * (size_t)spp * (size_t)(bps / 8u);
+    uint32_t cur_y = 0u;
+
+    for (uint32_t s = 0u; s < off_cnt && cur_y < h; s++) {
+        uint32_t soff = rd_tiff_val(bytes, len, off_type, off_cnt, off_field, be, s);
+        uint32_t sbc = rd_tiff_val(bytes, len, bc_type, bc_cnt, bc_field, be, s);
+        if ((size_t)soff + (size_t)sbc > len) {
+            nebel_image_free(img);
+            return false;
+        }
+        uint32_t rows_left = h - cur_y;
+        uint32_t srows = rps < rows_left ? rps : rows_left;
+        size_t need = (size_t)srows * row_bytes;
+        const uint8_t *raw = bytes + soff;
+        char *inflated = NULL;
+        if (comp == 8u || comp == 32946u) {
+            int out_len = 0;
+            inflated = stbi_zlib_decode_malloc_guesssize_headerflag(
+                (const char *)raw, (int)sbc, (int)need, &out_len, 1);
+            if (!inflated || (size_t)out_len < need) {
+                free(inflated);
+                nebel_image_free(img);
+                return false;
+            }
+            raw = (const uint8_t *)inflated;
+        } else if ((size_t)sbc < need) {
+            nebel_image_free(img);
+            return false;
+        }
+
+        for (uint32_t ry = 0u; ry < srows; ry++) {
+            const uint8_t *rp = raw + (size_t)ry * row_bytes;
+            float *dp = &img->rgba[(size_t)(cur_y + ry) * (size_t)w * 4u];
+            for (uint32_t x = 0u; x < w; x++) {
+                if (bps == 16u) {
+                    const uint8_t *px = rp + (size_t)x * (size_t)spp * 2u;
+                    dp[x * 4u + 0u] = nebel_srgb_to_linear((float)rd_u16(px + 0u, be) / 65535.0f);
+                    dp[x * 4u + 1u] = nebel_srgb_to_linear((float)rd_u16(px + 2u, be) / 65535.0f);
+                    dp[x * 4u + 2u] = nebel_srgb_to_linear((float)rd_u16(px + 4u, be) / 65535.0f);
+                    dp[x * 4u + 3u] = (spp == 4u) ? ((float)rd_u16(px + 6u, be) / 65535.0f) : 1.0f;
+                } else {
+                    const uint8_t *px = rp + (size_t)x * (size_t)spp;
+                    dp[x * 4u + 0u] = nebel_srgb_to_linear((float)px[0] / 255.0f);
+                    dp[x * 4u + 1u] = nebel_srgb_to_linear((float)px[1] / 255.0f);
+                    dp[x * 4u + 2u] = nebel_srgb_to_linear((float)px[2] / 255.0f);
+                    dp[x * 4u + 3u] = (spp == 4u) ? ((float)px[3] / 255.0f) : 1.0f;
+                }
+            }
+        }
+        free(inflated);
+        cur_y += srows;
+    }
+    return nebel_image_apply_orientation(img, (int)orient);
+}
+
+bool nebel_image_load_memory(NebelImage *img, const uint8_t *bytes, size_t len) {
+    if (!img || !bytes || len == 0 || len > (size_t)INT32_MAX) return false;
+    /* Native 8/16-bit TIFF input (Lightroom / Darktable / Nebel 16-bit round-trip) */
+    if (len >= 16u &&
+        ((bytes[0] == 'I' && bytes[1] == 'I') || (bytes[0] == 'M' && bytes[1] == 'M'))) {
+        if (decode_tiff_memory(img, bytes, len)) return true;
+    }
+    int w = 0, h = 0, comp = 0;
+    bool ok = false;
+    if (stbi_is_16_bit_from_memory(bytes, (int)len)) {
+        uint16_t *data16 = stbi_load_16_from_memory(bytes, (int)len, &w, &h, &comp, 4);
+        if (!data16) return false;
+        ok = nebel_image_from_rgba16(img, data16, w, h);
+        stbi_image_free(data16);
+    } else {
+        uint8_t *data = stbi_load_from_memory(bytes, (int)len, &w, &h, &comp, 4);
+        if (!data) return false;
+        ok = nebel_image_from_rgba8(img, data, w, h);
+        stbi_image_free(data);
+    }
+    if (ok) {
+        int orient = parse_jpeg_exif_orientation(bytes, len);
+        if (orient > 1) ok = nebel_image_apply_orientation(img, orient);
+    }
+    return ok;
+}
+
 bool nebel_image_load_file(NebelImage *img, const char *path) {
     if (!img || !path || path[0] == '\0') return false;
-    int w = 0, h = 0, comp = 0;
-    uint8_t *data = stbi_load(path, &w, &h, &comp, 4);
-    if (!data) return false;
-    bool ok = nebel_image_from_rgba8(img, data, w, h);
-    stbi_image_free(data);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return false; }
+    long sz = ftell(f);
+    if (sz <= 0 || sz > 512L * 1024L * 1024L) { fclose(f); return false; }
+    rewind(f);
+    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+    if (!buf) { fclose(f); return false; }
+    size_t got = fread(buf, 1u, (size_t)sz, f);
+    fclose(f);
+    bool ok = (got == (size_t)sz) && nebel_image_load_memory(img, buf, got);
+    free(buf);
     return ok;
 }
 
@@ -119,14 +350,30 @@ bool nebel_image_load_raw(NebelImage *img, const char *path) {
     return ok;
 }
 
-bool nebel_image_load_memory(NebelImage *img, const uint8_t *bytes, size_t len) {
-    if (!img || !bytes || len == 0 || len > (size_t)INT32_MAX) return false;
-    int w = 0, h = 0, comp = 0;
-    uint8_t *data = stbi_load_from_memory(bytes, (int)len, &w, &h, &comp, 4);
-    if (!data) return false;
-    bool ok = nebel_image_from_rgba8(img, data, w, h);
-    stbi_image_free(data);
-    return ok;
+bool nebel_zlib_compress(const uint8_t *src, size_t src_len, uint8_t **out_buf, size_t *out_len) {
+    if (!src || src_len == 0 || src_len > (size_t)INT32_MAX / 2u || !out_buf || !out_len) return false;
+    int zlen = 0;
+    unsigned char *z = stbi_zlib_compress((unsigned char *)src, (int)src_len, &zlen, 6);
+    if (!z || zlen <= 0) {
+        STBIW_FREE(z);
+        return false;
+    }
+    *out_buf = (uint8_t *)z;
+    *out_len = (size_t)zlen;
+    return true;
+}
+
+bool nebel_zlib_decompress(const uint8_t *src, size_t src_len, uint8_t **out_buf, size_t *out_len) {
+    if (!src || src_len == 0 || src_len > (size_t)INT32_MAX || !out_buf || !out_len) return false;
+    int dlen = 0;
+    char *d = stbi_zlib_decode_malloc((const char *)src, (int)src_len, &dlen);
+    if (!d || dlen <= 0) {
+        free(d);
+        return false;
+    }
+    *out_buf = (uint8_t *)d;
+    *out_len = (size_t)dlen;
+    return true;
 }
 
 bool nebel_image_save_png(const NebelImage *img, const char *path) {

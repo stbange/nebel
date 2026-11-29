@@ -1,4 +1,5 @@
 #include "core/app_state.h"
+#include "core/project.h"
 #include "platform/audio.h"
 #include "platform/depth_onnx.h"
 #include "platform/file_dialog.h"
@@ -24,6 +25,21 @@ EM_JS(void, nebel_js_init_env, (void), {
 EM_JS(void, nebel_js_open_url, (const char *url), {
     if (url) window.open(UTF8ToString(url), "_blank", "noopener");
 });
+
+EM_JS(void, nebel_js_save_prefs, (const char *text), {
+    try { if (text && window.localStorage) window.localStorage.setItem("nebel_prefs_v3", UTF8ToString(text)); } catch (_) {}
+});
+
+EM_JS(char *, nebel_js_load_prefs, (void), {
+    try {
+        var s = (window.localStorage && window.localStorage.getItem("nebel_prefs_v3")) || "";
+        if (!s) return 0;
+        var len = lengthBytesUTF8(s) + 1;
+        var ptr = _malloc(len);
+        stringToUTF8(s, ptr, len);
+        return ptr;
+    } catch (_) { return 0; }
+});
 #endif
 
 typedef struct {
@@ -36,9 +52,12 @@ typedef struct {
 
     bool running;
     float mouse_x, mouse_y;
+    float frame_wheel_y;
     bool mouse_down, mouse_pressed, mouse_released;
     bool pan_dragging;
     bool split_dragging;
+    bool space_held;
+    bool space_dragged;
 } NebelRuntime;
 
 static const char *map_key_name(SDL_Keycode key) {
@@ -48,16 +67,26 @@ static const char *map_key_name(SDL_Keycode key) {
     case SDLK_D: return "D";
     case SDLK_E: return "E";
     case SDLK_F: return "F";
+    case SDLK_G: return "G";
+    case SDLK_I: return "I";
     case SDLK_M: return "M";
     case SDLK_N: return "N";
+    case SDLK_O: return "O";
     case SDLK_P: return "P";
     case SDLK_R: return "R";
     case SDLK_S: return "S";
+    case SDLK_V: return "V";
     case SDLK_Z: return "Z";
     case SDLK_Y: return "Y";
     case SDLK_0: return "0";
+    case SDLK_1: return "1";
     case SDLK_LEFTBRACKET:  return "[";
     case SDLK_RIGHTBRACKET: return "]";
+    case SDLK_PLUS:
+    case SDLK_EQUALS:
+    case SDLK_KP_PLUS:      return "+";
+    case SDLK_MINUS:
+    case SDLK_KP_MINUS:     return "-";
     case SDLK_SPACE:        return "SPACE";
     case SDLK_RETURN:
     case SDLK_KP_ENTER:     return "ENTER";
@@ -68,9 +97,45 @@ static const char *map_key_name(SDL_Keycode key) {
     }
 }
 
+static bool is_before_hold_key(SDL_Keycode key) {
+    return key == SDLK_BACKSLASH || key == SDLK_HASH || key == SDLK_LESS;
+}
+
+static void save_app_prefs(NebelAppState *app) {
+#if defined(__EMSCRIPTEN__)
+    char buf[256];
+    if (nebel_prefs_serialize(app, buf, sizeof(buf))) {
+        nebel_js_save_prefs(buf);
+    }
+#else
+    if (app->pref_dir[0]) {
+        char path[640];
+        snprintf(path, sizeof(path), "%s/nebel_prefs.cfg", app->pref_dir);
+        nebel_prefs_save_file(app, path);
+    }
+#endif
+}
+
+static void load_app_prefs(NebelAppState *app) {
+#if defined(__EMSCRIPTEN__)
+    char *s = nebel_js_load_prefs();
+    if (s) {
+        nebel_prefs_apply_text(app, s);
+        free(s);
+    }
+#else
+    if (app->pref_dir[0]) {
+        char path[640];
+        snprintf(path, sizeof(path), "%s/nebel_prefs.cfg", app->pref_dir);
+        nebel_prefs_load_file(app, path);
+    }
+#endif
+}
+
 static void handle_events(NebelRuntime *rt, int vw, int vh) {
     rt->mouse_pressed = false;
     rt->mouse_released = false;
+    rt->frame_wheel_y = 0.0f;
 
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
@@ -80,11 +145,39 @@ static void handle_events(NebelRuntime *rt, int vw, int vh) {
             break;
 
         case SDL_EVENT_KEY_DOWN: {
+            if (is_before_hold_key(ev.key.key)) {
+                rt->app.show_before = true;
+                break;
+            }
+            if (ev.key.key == SDLK_SPACE) {
+                if (!ev.key.repeat) {
+                    rt->space_held = true;
+                    rt->space_dragged = false;
+                }
+                break;
+            }
             const char *k = map_key_name(ev.key.key);
             if (k) {
                 bool ctrl = (ev.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0;
                 bool shift = (ev.key.mod & SDL_KMOD_SHIFT) != 0;
                 nebel_lua_on_key(&rt->lua, k, ctrl, shift);
+            }
+            break;
+        }
+
+        case SDL_EVENT_KEY_UP: {
+            if (is_before_hold_key(ev.key.key)) {
+                rt->app.show_before = false;
+                break;
+            }
+            if (ev.key.key == SDLK_SPACE) {
+                bool was_drag = rt->space_dragged;
+                rt->space_held = false;
+                rt->space_dragged = false;
+                rt->pan_dragging = false;
+                if (!was_drag) {
+                    nebel_lua_on_key(&rt->lua, "SPACE", false, false);
+                }
             }
             break;
         }
@@ -95,6 +188,7 @@ static void handle_events(NebelRuntime *rt, int vw, int vh) {
             rt->mouse_x = ev.motion.x;
             rt->mouse_y = ev.motion.y;
             if (rt->pan_dragging) {
+                if (rt->space_held) rt->space_dragged = true;
                 rt->app.pan_x += dx;
                 rt->app.pan_y += dy;
             } else if (rt->split_dragging) {
@@ -119,13 +213,19 @@ static void handle_events(NebelRuntime *rt, int vw, int vh) {
             } else if (ev.button.button == SDL_BUTTON_LEFT) {
                 rt->mouse_down = true;
                 rt->mouse_pressed = true;
+                if (rt->space_held && !rt->app.ui.modal_active) {
+                    rt->pan_dragging = true;
+                    rt->space_dragged = true;
+                    break;
+                }
                 float u = 0.0f, v = 0.0f;
                 if (!rt->app.ui.pointer_over_ui && !rt->app.ui.modal_active &&
                     nebel_app_screen_to_photo(&rt->app, vw, vh, rt->mouse_x, rt->mouse_y, &u, &v)) {
-                    if (rt->app.split_enabled && fabsf(u - rt->app.split_pos) < 0.03f) {
+                    if (rt->app.split_enabled && fabsf(u - rt->app.split_pos) < 0.035f) {
                         rt->split_dragging = true;
                     } else if (!rt->app.touch.touch_mode) {
-                        nebel_app_stroke_begin(&rt->app, u, v);
+                        bool alt = (SDL_GetModState() & SDL_KMOD_ALT) != 0;
+                        nebel_app_stroke_begin_ex(&rt->app, u, v, alt);
                     }
                 }
             }
@@ -141,6 +241,7 @@ static void handle_events(NebelRuntime *rt, int vw, int vh) {
                 rt->mouse_down = false;
                 rt->mouse_released = true;
                 rt->split_dragging = false;
+                if (rt->space_held) rt->pan_dragging = false;
                 if (rt->app.stroke_in_progress && !rt->app.touch.touch_mode) {
                     nebel_app_stroke_end(&rt->app);
                 }
@@ -149,12 +250,21 @@ static void handle_events(NebelRuntime *rt, int vw, int vh) {
         }
 
         case SDL_EVENT_MOUSE_WHEEL: {
-            if (!rt->app.ui.modal_active) {
-                float factor = ev.wheel.y > 0 ? 1.12f : (ev.wheel.y < 0 ? 0.89f : 1.0f);
-                float z = rt->app.zoom * factor;
-                if (z < 0.25f) z = 0.25f;
-                if (z > 8.0f) z = 8.0f;
-                rt->app.zoom = z;
+            if (rt->app.ui.modal_active) break;
+            if (rt->app.ui.pointer_over_ui) {
+                rt->frame_wheel_y += ev.wheel.y;
+            } else {
+                SDL_Keymod mods = SDL_GetModState();
+                if ((mods & SDL_KMOD_ALT) != 0) {
+                    /* Alt/Option + Scroll adjusts brush size smoothly on macOS/Windows/Linux */
+                    float f = ev.wheel.y > 0 ? 1.12f : (ev.wheel.y < 0 ? 0.89f : 1.0f);
+                    rt->app.brush.radius *= f;
+                    nebel_brush_clamp(&rt->app.brush);
+                    rt->app.brush_hud_until_ms = SDL_GetTicks() + 1400u;
+                } else {
+                    float factor = ev.wheel.y > 0 ? 1.12f : (ev.wheel.y < 0 ? 0.89f : 1.0f);
+                    nebel_app_zoom_at(&rt->app, vw, vh, rt->mouse_x, rt->mouse_y, factor);
+                }
             }
             break;
         }
@@ -215,7 +325,16 @@ static void handle_events(NebelRuntime *rt, int vw, int vh) {
 
         case SDL_EVENT_DROP_FILE:
             if (ev.drop.data) {
-                nebel_app_load_image_file(&rt->app, ev.drop.data);
+                const char *ext = strrchr(ev.drop.data, '.');
+                if (ext && strcmp(ext, ".nebel") == 0) {
+                    if (nebel_project_load_file(&rt->app, ev.drop.data)) {
+                        nebel_app_set_status_key(&rt->app, "status_proj_loaded", "Project loaded");
+                    } else {
+                        nebel_app_set_status_key(&rt->app, "status_load_failed", "Failed to load project");
+                    }
+                } else {
+                    nebel_app_load_image_file(&rt->app, ev.drop.data);
+                }
             }
             break;
 
@@ -246,6 +365,7 @@ static void frame_tick(void *userdata) {
     /* Run Lua darkroom UI layout and collect immediate draw commands */
     nebel_ui_begin_frame(&rt->app.ui, vw, vh, rt->mouse_x, rt->mouse_y,
                          rt->mouse_down, rt->mouse_pressed, rt->mouse_released);
+    nebel_ui_set_frame_extra(&rt->app.ui, rt->frame_wheel_y, SDL_GetTicks());
     nebel_lua_on_ui(&rt->lua, vw, vh);
     nebel_ui_end_frame(&rt->app.ui);
 
@@ -254,12 +374,16 @@ static void frame_tick(void *userdata) {
         nebel_app_stroke_cancel(&rt->app);
     }
 
+    if (rt->app.req_save_prefs) {
+        rt->app.req_save_prefs = false;
+        save_app_prefs(&rt->app);
+    }
+
     if (rt->app.req_open_url[0]) {
 #if defined(__EMSCRIPTEN__)
         nebel_js_open_url(rt->app.req_open_url);
 #else
         if (!SDL_OpenURL(rt->app.req_open_url)) {
-            /* Fallback to local offline help.html beside binary */
             char local_url[512];
             snprintf(local_url, sizeof(local_url), "file://%s/assets/help/index.html?lang=%s",
                      rt->app.asset_root, rt->app.lang);
@@ -358,6 +482,19 @@ int main(int argc, char **argv) {
 #endif
 
     nebel_app_init(&rt->app, asset_root);
+#if defined(__EMSCRIPTEN__)
+    snprintf(rt->app.pref_dir, sizeof(rt->app.pref_dir), "/tmp");
+#else
+    {
+        char *pdir = SDL_GetPrefPath("Nebel", "NebelStudio");
+        if (pdir) {
+            size_t len = strlen(pdir);
+            while (len > 1 && (pdir[len - 1] == '/' || pdir[len - 1] == '\\')) pdir[--len] = '\0';
+            snprintf(rt->app.pref_dir, sizeof(rt->app.pref_dir), "%s", pdir);
+            SDL_free(pdir);
+        }
+    }
+#endif
     nebel_file_dialog_init(&rt->app);
     nebel_depth_onnx_init(&rt->app);
     nebel_audio_init(&rt->audio);
@@ -365,7 +502,6 @@ int main(int argc, char **argv) {
 #if defined(__EMSCRIPTEN__)
     nebel_js_init_env();
 #else
-    /* Auto-detect OS preferred language (German / Polish / English) on Desktop */
     {
         int nloc = 0;
         SDL_Locale **locs = SDL_GetPreferredLocales(&nloc);
@@ -381,6 +517,7 @@ int main(int argc, char **argv) {
         }
     }
 #endif
+    load_app_prefs(&rt->app);
 
     if (!nebel_renderer_init(&rt->renderer, rt->app.asset_root)) {
         fprintf(stderr, "[nebel] renderer init failed\n");

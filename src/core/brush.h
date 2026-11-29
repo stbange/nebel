@@ -10,7 +10,9 @@ typedef enum {
     NEBEL_TOOL_PROTECT = 2,
     NEBEL_TOOL_SUN = 3,
     NEBEL_TOOL_DEPTH_NEAR = 4,
-    NEBEL_TOOL_DEPTH_FAR = 5
+    NEBEL_TOOL_DEPTH_FAR = 5,
+    NEBEL_TOOL_GRADIENT = 6,
+    NEBEL_TOOL_EYEDROPPER = 7
 } NebelTool;
 
 typedef struct {
@@ -37,5 +39,10 @@ void nebel_brush_stroke(uint8_t *mask, int w, int h,
 void nebel_brush_stroke_envelope(uint8_t *mask, const uint8_t *backup, uint8_t *envelope,
                                  int w, int h, float x0, float y0, float x1, float y1,
                                  const NebelBrushParams *p, bool erase);
+
+/* Smooth linear gradient mask from (x0,y0) [full strength] to (x1,y1) [0], over backup. */
+void nebel_brush_linear_gradient(uint8_t *mask, const uint8_t *backup, int w, int h,
+                                 float x0, float y0, float x1, float y1,
+                                 float opacity, bool erase);
 
 #endif /* NEBEL_CORE_BRUSH_H */

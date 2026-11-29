@@ -14,6 +14,8 @@ typedef struct {
     float horizon_y;        /* [0.0, 1.0] Normalized Y of horizon (0=top, 1=bottom) */
     float depth_min;        /* [0.0, 1.0] Near depth cutoff */
     float depth_max;        /* [0.0, 1.0] Far depth cutoff */
+    float depth_feather;    /* [0.02, 0.35] Soft depth entry transition width */
+    float opacity;          /* [0.0, 1.0] Master layer opacity multiplier */
     float airlight[3];      /* Linear RGB airlight tint [0.0, 1.0] */
     float sun_x;            /* [0.0, 1.0] Normalized sun X */
     float sun_y;            /* [0.0, 1.0] Normalized sun Y */
@@ -47,6 +49,7 @@ typedef struct {
     int shadow_steps;  /* 3D heightfield shadow ray steps toward sun (4..16) */
     int fluid_steps;   /* Terrain-guided flow advection iterations (0..32) */
     const NebelImage *struct_tex; /* Seamless linear-data RGBA fog structure texture (Option B) */
+    bool fog_only;     /* When true, output isolated straight-alpha fog RGBA for compositing */
 } NebelRenderQuality;
 
 void nebel_fog_params_default(NebelFogParams *p);

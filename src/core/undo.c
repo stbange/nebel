@@ -11,6 +11,8 @@ static void snapshot_free(NebelUndoSnapshot *s) {
     }
     free(s->protect_mask);
     s->protect_mask = NULL;
+    free(s->depth_map);
+    s->depth_map = NULL;
     s->layer_count = 0;
     s->mask_w = 0;
     s->mask_h = 0;
@@ -35,9 +37,10 @@ void nebel_undo_free(NebelUndoStack *stack) {
     nebel_undo_clear(stack);
 }
 
-bool nebel_undo_push(NebelUndoStack *stack,
-                     const NebelFogLayer *layers, int layer_count, int active_layer,
-                     const uint8_t *protect_mask, int mask_w, int mask_h) {
+bool nebel_undo_push_ex(NebelUndoStack *stack,
+                        const NebelFogLayer *layers, int layer_count, int active_layer,
+                        const uint8_t *protect_mask, const float *depth_map,
+                        int mask_w, int mask_h) {
     if (!stack || !layers || layer_count <= 0 || layer_count > NEBEL_MAX_LAYERS ||
         mask_w <= 0 || mask_h <= 0) {
         return false;
@@ -92,9 +95,25 @@ bool nebel_undo_push(NebelUndoStack *stack,
         memcpy(s->protect_mask, protect_mask, sz);
     }
 
+    if (depth_map) {
+        s->depth_map = (float *)malloc(sz * sizeof(float));
+        if (!s->depth_map) {
+            snapshot_free(s);
+            return false;
+        }
+        memcpy(s->depth_map, depth_map, sz * sizeof(float));
+    }
+
     stack->cursor = stack->count;
     stack->count++;
     return true;
+}
+
+bool nebel_undo_push(NebelUndoStack *stack,
+                     const NebelFogLayer *layers, int layer_count, int active_layer,
+                     const uint8_t *protect_mask, int mask_w, int mask_h) {
+    return nebel_undo_push_ex(stack, layers, layer_count, active_layer,
+                              protect_mask, NULL, mask_w, mask_h);
 }
 
 bool nebel_undo_can_undo(const NebelUndoStack *stack) {
@@ -105,9 +124,10 @@ bool nebel_undo_can_redo(const NebelUndoStack *stack) {
     return stack && stack->cursor >= 0 && (stack->cursor + 1) < stack->count;
 }
 
-bool nebel_undo_apply(NebelUndoStack *stack, int delta,
-                      NebelFogLayer *layers, int *layer_count, int *active_layer,
-                      uint8_t *protect_mask, int mask_w, int mask_h) {
+bool nebel_undo_apply_ex(NebelUndoStack *stack, int delta,
+                         NebelFogLayer *layers, int *layer_count, int *active_layer,
+                         uint8_t *protect_mask, float *depth_map,
+                         int mask_w, int mask_h) {
     if (!stack || !layers || !layer_count || !active_layer) return false;
     int target = stack->cursor + delta;
     if (target < 0 || target >= stack->count) return false;
@@ -136,8 +156,18 @@ bool nebel_undo_apply(NebelUndoStack *stack, int delta,
     if (protect_mask && s->protect_mask) {
         memcpy(protect_mask, s->protect_mask, sz);
     }
+    if (depth_map && s->depth_map) {
+        memcpy(depth_map, s->depth_map, sz * sizeof(float));
+    }
     *layer_count = s->layer_count;
     *active_layer = s->active_layer;
     stack->cursor = target;
     return true;
+}
+
+bool nebel_undo_apply(NebelUndoStack *stack, int delta,
+                      NebelFogLayer *layers, int *layer_count, int *active_layer,
+                      uint8_t *protect_mask, int mask_w, int mask_h) {
+    return nebel_undo_apply_ex(stack, delta, layers, layer_count, active_layer,
+                               protect_mask, NULL, mask_w, mask_h);
 }

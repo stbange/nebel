@@ -61,6 +61,7 @@ add_library(nebel_core STATIC
     src/core/touch.c
     src/core/ui_state.c
     src/core/manifest.c
+    src/core/project.c
     src/core/app_state.c
     src/script/lua_bridge.c
 )

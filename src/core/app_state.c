@@ -18,6 +18,8 @@ static void free_image_buffers(NebelAppState *app) {
     nebel_image_free(&app->work_img);
     free(app->depth_map);
     app->depth_map = NULL;
+    free(app->depth_orig);
+    app->depth_orig = NULL;
     free(app->protect_mask);
     app->protect_mask = NULL;
     free(app->stroke_backup);
@@ -29,6 +31,7 @@ static void free_image_buffers(NebelAppState *app) {
     }
     app->layer_count = 0;
     app->active_layer = 0;
+    app->grad_dragging = false;
     nebel_undo_clear(&app->undo);
 }
 
@@ -37,6 +40,7 @@ void nebel_app_init(NebelAppState *app, const char *asset_root) {
     memset(app, 0, sizeof(*app));
     snprintf(app->asset_root, sizeof(app->asset_root), "%s",
              (asset_root && asset_root[0]) ? asset_root : ".");
+    snprintf(app->source_stem, sizeof(app->source_stem), "nebel_photo");
     nebel_brush_defaults(&app->brush);
     nebel_undo_init(&app->undo);
     nebel_touch_init(&app->touch);
@@ -46,9 +50,11 @@ void nebel_app_init(NebelAppState *app, const char *asset_root) {
     app->req_jpg_quality = 92;
 #if defined(__EMSCRIPTEN__)
     app->platform_tier = NEBEL_TIER_WEB_DESKTOP;
+    app->live_preview = true;
     snprintf(app->gpu_backend, sizeof(app->gpu_backend), "WebGL2");
 #else
     app->platform_tier = NEBEL_TIER_DESKTOP;
+    app->live_preview = true;
     snprintf(app->gpu_backend, sizeof(app->gpu_backend), "OpenGL 3.3 GPU");
 #endif
     app->quality = NEBEL_QUALITY_STUDIO;
@@ -63,7 +69,7 @@ void nebel_app_init(NebelAppState *app, const char *asset_root) {
             (void)nebel_image_load_raw(&app->fog_struct_tex, tex_path);
         }
     }
-    nebel_app_set_status(app, "Ready - mark fog area and press Render");
+    nebel_app_set_status_key(app, "status_ready", "Ready - mark fog area and press Render");
 }
 
 void nebel_app_free(NebelAppState *app) {
@@ -75,7 +81,44 @@ void nebel_app_free(NebelAppState *app) {
 
 void nebel_app_set_status(NebelAppState *app, const char *msg) {
     if (!app || !msg) return;
+    app->status_key[0] = '\0';
     snprintf(app->status_msg, sizeof(app->status_msg), "%s", msg);
+}
+
+void nebel_app_set_status_key(NebelAppState *app, const char *key, const char *fallback) {
+    if (!app) return;
+    if (key && key[0]) {
+        snprintf(app->status_key, sizeof(app->status_key), "%s", key);
+    } else {
+        app->status_key[0] = '\0';
+    }
+    if (fallback && fallback[0]) {
+        snprintf(app->status_msg, sizeof(app->status_msg), "%s", fallback);
+    }
+}
+
+void nebel_app_set_toast(NebelAppState *app, const char *msg, uint64_t duration_ms) {
+    if (!app || !msg || !msg[0]) return;
+    snprintf(app->toast_msg, sizeof(app->toast_msg), "%s", msg);
+    app->toast_until_ms = app->ui.time_ms + (duration_ms > 0 ? duration_ms : 2600u);
+}
+
+void nebel_app_set_source_name(NebelAppState *app, const char *path_or_name) {
+    if (!app || !path_or_name || !path_or_name[0]) return;
+    snprintf(app->source_path, sizeof(app->source_path), "%s", path_or_name);
+    const char *base = path_or_name;
+    for (const char *p = path_or_name; *p; p++) {
+        if (*p == '/' || *p == '\\') base = p + 1;
+    }
+    const char *dot = strrchr(base, '.');
+    size_t slen = (dot && dot > base) ? (size_t)(dot - base) : strlen(base);
+    if (slen == 0) {
+        snprintf(app->source_stem, sizeof(app->source_stem), "nebel_photo");
+        return;
+    }
+    if (slen >= sizeof(app->source_stem)) slen = sizeof(app->source_stem) - 1u;
+    memcpy(app->source_stem, base, slen);
+    app->source_stem[slen] = '\0';
 }
 
 void nebel_app_set_platform_tier(NebelAppState *app, NebelPlatformTier tier) {
@@ -83,6 +126,7 @@ void nebel_app_set_platform_tier(NebelAppState *app, NebelPlatformTier tier) {
     app->platform_tier = tier;
     if (tier == NEBEL_TIER_WEB_MOBILE) {
         app->touch.touch_mode = true;
+        app->live_preview = false;
     }
 }
 
@@ -142,10 +186,24 @@ void nebel_app_get_render_budget(const NebelAppState *app,
     if (out_tile_grid)    *out_tile_grid = tiles;
 }
 
+bool nebel_app_has_any_mask(const NebelAppState *app) {
+    if (!app || app->layer_count <= 0) return false;
+    for (int li = 0; li < app->layer_count; li++) {
+        const NebelFogLayer *l = &app->layers[li];
+        if (!l->params.visible || !l->mask) continue;
+        size_t n = (size_t)l->mask_w * (size_t)l->mask_h;
+        for (size_t i = 0; i < n; i++) {
+            if (l->mask[i] > 0) return true;
+        }
+    }
+    return false;
+}
+
 void nebel_app_mark_dirty(NebelAppState *app) {
     if (!app) return;
     app->render_dirty = true;
     app->dirty_fluid_gpu = true;
+    app->live_draft_active = false;
     if (app->render_phase == NEBEL_PHASE_DONE || app->render_phase == NEBEL_PHASE_RENDERING ||
         app->render_phase == NEBEL_PHASE_FLUID) {
         app->render_phase = NEBEL_PHASE_MARK;
@@ -155,10 +213,32 @@ void nebel_app_mark_dirty(NebelAppState *app) {
     }
 }
 
+static void mark_param_dirty(NebelAppState *app) {
+    if (!app) return;
+    app->render_dirty = true;
+    app->dirty_fluid_gpu = true;
+    if (app->live_preview && nebel_app_has_any_mask(app) && app->render_phase != NEBEL_PHASE_DEPTH) {
+        app->live_draft_active = true;
+        app->render_phase = NEBEL_PHASE_FLUID;
+        app->render_samples_total = 1;
+        app->render_samples_done = 0;
+        app->render_progress = 0.2f;
+        app->show_mask_overlay = false;
+    } else if (app->render_phase == NEBEL_PHASE_DONE || app->render_phase == NEBEL_PHASE_RENDERING ||
+               app->render_phase == NEBEL_PHASE_FLUID) {
+        /* Keep last rendered image visible instead of flashing cyan mask on slider drag */
+        app->render_phase = NEBEL_PHASE_MARK;
+        app->render_progress = 0.0f;
+        app->render_samples_done = 0;
+        app->live_draft_active = false;
+    }
+}
+
 void nebel_app_render_start(NebelAppState *app) {
     if (!app || app->work_img.width <= 0) return;
     int samples = 16, tiles = 1;
     nebel_app_get_render_budget(app, &samples, NULL, NULL, NULL, &tiles);
+    app->live_draft_active = false;
     app->render_samples_total = samples;
     app->render_samples_done = 0;
     app->render_progress = 0.02f;
@@ -180,6 +260,7 @@ void nebel_app_render_cancel(NebelAppState *app) {
         app->render_phase == NEBEL_PHASE_FLUID ||
         app->render_phase == NEBEL_PHASE_RENDERING) {
         app->render_phase = NEBEL_PHASE_MARK;
+        app->live_draft_active = false;
         app->render_progress = 0.0f;
         app->render_samples_done = 0;
         app->render_dirty = true;
@@ -188,10 +269,21 @@ void nebel_app_render_cancel(NebelAppState *app) {
     }
 }
 
-static void push_undo(NebelAppState *app) {
-    if (app->work_img.width <= 0 || app->layer_count <= 0) return;
-    nebel_undo_push(&app->undo, app->layers, app->layer_count, app->active_layer,
-                    app->protect_mask, app->work_img.width, app->work_img.height);
+void nebel_app_push_undo(NebelAppState *app) {
+    if (!app || app->work_img.width <= 0 || app->layer_count <= 0) return;
+    nebel_undo_push_ex(&app->undo, app->layers, app->layer_count, app->active_layer,
+                       app->protect_mask, app->depth_map,
+                       app->work_img.width, app->work_img.height);
+}
+
+static const char *default_layer_name(const NebelAppState *app, int idx) {
+    if (app && strncmp(app->lang, "de", 2) == 0) {
+        return idx == 0 ? "Nebel-Ebene 1" : "Nebel-Ebene";
+    }
+    if (app && strncmp(app->lang, "pl", 2) == 0) {
+        return idx == 0 ? "Warstwa mgły 1" : "Warstwa mgły";
+    }
+    return idx == 0 ? "Fog Layer 1" : "Fog Layer";
 }
 
 bool nebel_app_load_image(NebelAppState *app, const NebelImage *img) {
@@ -210,11 +302,12 @@ bool nebel_app_load_image(NebelAppState *app, const NebelImage *img) {
 
     size_t wn = (size_t)work_copy.width * (size_t)work_copy.height;
     float *depth = (float *)calloc(wn, sizeof(float));
+    float *dorig = (float *)calloc(wn, sizeof(float));
     uint8_t *prot = (uint8_t *)calloc(wn, 1u);
     uint8_t *bak  = (uint8_t *)calloc(wn, 1u);
     uint8_t *env  = (uint8_t *)calloc(wn, 1u);
-    if (!depth || !prot || !bak || !env) {
-        free(depth); free(prot); free(bak); free(env);
+    if (!depth || !dorig || !prot || !bak || !env) {
+        free(depth); free(dorig); free(prot); free(bak); free(env);
         nebel_image_free(&orig_copy);
         nebel_image_free(&work_copy);
         return false;
@@ -224,6 +317,7 @@ bool nebel_app_load_image(NebelAppState *app, const NebelImage *img) {
     app->orig_img = orig_copy;
     app->work_img = work_copy;
     app->depth_map = depth;
+    app->depth_orig = dorig;
     app->protect_mask = prot;
     app->stroke_backup = bak;
     app->stroke_envelope = env;
@@ -235,32 +329,29 @@ bool nebel_app_load_image(NebelAppState *app, const NebelImage *img) {
     app->pan_x = 0.0f;
     app->pan_y = 0.0f;
 
-    nebel_fog_layer_init(&app->layers[0], "Fog Layer 1", app->work_img.width, app->work_img.height);
+    nebel_fog_layer_init(&app->layers[0], default_layer_name(app, 0),
+                         app->work_img.width, app->work_img.height);
     app->layers[0].params.depth_min = 0.40f;
     nebel_image_sample_airlight(&app->work_img, -1.0f, -1.0f, app->layers[0].params.airlight);
     app->layer_count = 1;
     app->active_layer = 0;
 
     nebel_depth_estimate_classical(&app->work_img, app->layers[0].params.horizon_y, app->depth_map);
-    push_undo(app);
+    memcpy(app->depth_orig, app->depth_map, wn * sizeof(float));
+    nebel_app_push_undo(app);
 
     app->dirty_photo_gpu = true;
     app->dirty_masks_gpu = true;
     app->dirty_depth_gpu = true;
     app->dirty_fluid_gpu = true;
     app->render_phase = NEBEL_PHASE_MARK;
+    app->live_draft_active = false;
     app->render_dirty = true;
     app->render_progress = 0.0f;
     app->render_samples_done = 0;
     app->show_mask_overlay = true;
-
-#if defined(__EMSCRIPTEN__)
     app->req_auto_depth = true;
-    nebel_app_set_status(app, "Photo loaded - mark fog area and click Render");
-#else
-    app->req_auto_depth = true;
-    nebel_app_set_status(app, "Photo loaded - mark fog area and click Render");
-#endif
+    nebel_app_set_status_key(app, "status_ready", "Photo loaded - mark fog area and click Render");
     return true;
 }
 
@@ -268,9 +359,10 @@ bool nebel_app_load_image_file(NebelAppState *app, const char *path) {
     if (!app || !path) return false;
     NebelImage img = {0};
     if (!nebel_image_load_file(&img, path)) {
-        nebel_app_set_status(app, "Failed to load image file");
+        nebel_app_set_status_key(app, "status_load_failed", "Failed to load image file");
         return false;
     }
+    nebel_app_set_source_name(app, path);
     bool ok = nebel_app_load_image(app, &img);
     nebel_image_free(&img);
     return ok;
@@ -280,7 +372,7 @@ bool nebel_app_load_image_mem(NebelAppState *app, const uint8_t *bytes, size_t l
     if (!app || !bytes || len == 0) return false;
     NebelImage img = {0};
     if (!nebel_image_load_memory(&img, bytes, len)) {
-        nebel_app_set_status(app, "Failed to decode image");
+        nebel_app_set_status_key(app, "status_load_failed", "Failed to decode image");
         return false;
     }
     bool ok = nebel_app_load_image(app, &img);
@@ -291,8 +383,8 @@ bool nebel_app_load_image_mem(NebelAppState *app, const uint8_t *bytes, size_t l
 int nebel_app_add_layer(NebelAppState *app, const char *name) {
     if (!app || app->work_img.width <= 0 || app->layer_count >= NEBEL_MAX_LAYERS) return -1;
     int idx = app->layer_count;
-    char fallback[32];
-    snprintf(fallback, sizeof(fallback), "Fog Layer %d", idx + 1);
+    char fallback[48];
+    snprintf(fallback, sizeof(fallback), "%s %d", default_layer_name(app, 1), idx + 1);
     if (!nebel_fog_layer_init(&app->layers[idx], (name && name[0]) ? name : fallback,
                               app->work_img.width, app->work_img.height)) {
         return -1;
@@ -303,8 +395,34 @@ int nebel_app_add_layer(NebelAppState *app, const char *name) {
     app->active_layer = idx;
     app->dirty_masks_gpu = true;
     nebel_app_mark_dirty(app);
-    push_undo(app);
+    nebel_app_push_undo(app);
     return idx;
+}
+
+int nebel_app_duplicate_layer(NebelAppState *app, int index) {
+    if (!app || app->work_img.width <= 0 || app->layer_count >= NEBEL_MAX_LAYERS ||
+        index < 0 || index >= app->layer_count) {
+        return -1;
+    }
+    int dst = app->layer_count;
+    char dname[NEBEL_LAYER_NAME_LEN];
+    snprintf(dname, sizeof(dname), "%.38s (2)", app->layers[index].name);
+    if (!nebel_fog_layer_init(&app->layers[dst], dname,
+                              app->work_img.width, app->work_img.height)) {
+        return -1;
+    }
+    app->layers[dst].params = app->layers[index].params;
+    app->layers[dst].params.noise_seed = (app->layers[index].params.noise_seed + 3571u) % 9000u + 1u;
+    size_t sz = (size_t)app->work_img.width * (size_t)app->work_img.height;
+    if (app->layers[index].mask && app->layers[dst].mask) {
+        memcpy(app->layers[dst].mask, app->layers[index].mask, sz);
+    }
+    app->layer_count++;
+    app->active_layer = dst;
+    app->dirty_masks_gpu = true;
+    nebel_app_mark_dirty(app);
+    nebel_app_push_undo(app);
+    return dst;
 }
 
 bool nebel_app_remove_layer(NebelAppState *app, int index) {
@@ -318,7 +436,7 @@ bool nebel_app_remove_layer(NebelAppState *app, int index) {
     if (app->active_layer >= app->layer_count) app->active_layer = app->layer_count - 1;
     app->dirty_masks_gpu = true;
     nebel_app_mark_dirty(app);
-    push_undo(app);
+    nebel_app_push_undo(app);
     return true;
 }
 
@@ -340,6 +458,8 @@ bool nebel_app_set_layer_param(NebelAppState *app, int index, const char *key, f
     }
     else if (strcmp(key, "depth_min") == 0) p->depth_min = value;
     else if (strcmp(key, "depth_max") == 0) p->depth_max = value;
+    else if (strcmp(key, "depth_feather") == 0) p->depth_feather = value;
+    else if (strcmp(key, "opacity") == 0) p->opacity = value;
     else if (strcmp(key, "airlight_r") == 0) p->airlight[0] = value;
     else if (strcmp(key, "airlight_g") == 0) p->airlight[1] = value;
     else if (strcmp(key, "airlight_b") == 0) p->airlight[2] = value;
@@ -366,7 +486,7 @@ bool nebel_app_set_layer_param(NebelAppState *app, int index, const char *key, f
     else return false;
 
     nebel_fog_params_clamp(p);
-    nebel_app_mark_dirty(app);
+    mark_param_dirty(app);
     return true;
 }
 
@@ -379,6 +499,8 @@ bool nebel_app_get_layer_param(const NebelAppState *app, int index, const char *
     else if (strcmp(key, "horizon_y") == 0) *out_val = p->horizon_y;
     else if (strcmp(key, "depth_min") == 0) *out_val = p->depth_min;
     else if (strcmp(key, "depth_max") == 0) *out_val = p->depth_max;
+    else if (strcmp(key, "depth_feather") == 0) *out_val = p->depth_feather;
+    else if (strcmp(key, "opacity") == 0) *out_val = p->opacity;
     else if (strcmp(key, "airlight_r") == 0) *out_val = p->airlight[0];
     else if (strcmp(key, "airlight_g") == 0) *out_val = p->airlight[1];
     else if (strcmp(key, "airlight_b") == 0) *out_val = p->airlight[2];
@@ -408,15 +530,35 @@ bool nebel_app_clear_layer_mask(NebelAppState *app, int index) {
     nebel_fog_layer_clear_mask(&app->layers[index]);
     app->dirty_masks_gpu = true;
     nebel_app_mark_dirty(app);
-    push_undo(app);
+    nebel_app_push_undo(app);
+    return true;
+}
+
+bool nebel_app_fill_layer_mask(NebelAppState *app, int index) {
+    if (!app || index < 0 || index >= app->layer_count || !app->layers[index].mask) return false;
+    size_t sz = (size_t)app->layers[index].mask_w * (size_t)app->layers[index].mask_h;
+    memset(app->layers[index].mask, 255, sz);
+    app->dirty_masks_gpu = true;
+    mark_param_dirty(app);
+    nebel_app_push_undo(app);
+    return true;
+}
+
+bool nebel_app_clear_protect(NebelAppState *app) {
+    if (!app || !app->protect_mask || app->work_img.width <= 0) return false;
+    size_t sz = (size_t)app->work_img.width * (size_t)app->work_img.height;
+    memset(app->protect_mask, 0, sz);
+    app->dirty_masks_gpu = true;
+    mark_param_dirty(app);
+    nebel_app_push_undo(app);
     return true;
 }
 
 void nebel_app_canvas_rect(const NebelAppState *app, int vw, int vh,
                            float *out_x, float *out_y, float *out_w, float *out_h) {
     float top_bar = (app && app->touch.touch_mode) ? 54.0f : 48.0f;
-    float side_w = (app && app->touch.touch_mode) ? 0.0f : 292.0f;
-    float bot_h = (app && app->touch.touch_mode) ? 148.0f : 30.0f;
+    float side_w = (app && app->touch.touch_mode) ? 0.0f : 298.0f;
+    float bot_h = (app && app->touch.touch_mode) ? 168.0f : 30.0f;
     float avail_w = (float)vw - side_w - 24.0f;
     float avail_h = (float)vh - top_bar - bot_h - 14.0f;
     if (avail_w < 64.0f) avail_w = 64.0f;
@@ -449,19 +591,57 @@ bool nebel_app_screen_to_photo(const NebelAppState *app, int vw, int vh,
     return u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f;
 }
 
+void nebel_app_zoom_at(NebelAppState *app, int vw, int vh, float sx, float sy, float factor) {
+    if (!app || factor <= 0.0f || app->work_img.width <= 0) return;
+    float cx0, cy0, cw0, ch0;
+    nebel_app_canvas_rect(app, vw, vh, &cx0, &cy0, &cw0, &ch0);
+    if (cw0 <= 1.0f || ch0 <= 1.0f) return;
+    float u = (sx - cx0) / cw0;
+    float v = (sy - cy0) / ch0;
+    app->zoom = clampf(app->zoom * factor, 0.25f, 8.0f);
+    float cx1, cy1, cw1, ch1;
+    nebel_app_canvas_rect(app, vw, vh, &cx1, &cy1, &cw1, &ch1);
+    app->pan_x += sx - (cx1 + u * cw1);
+    app->pan_y += sy - (cy1 + v * ch1);
+}
+
+void nebel_app_zoom_100(NebelAppState *app, int vw, int vh) {
+    if (!app || app->orig_img.width <= 0 || app->work_img.width <= 0) return;
+    app->zoom = 1.0f;
+    app->pan_x = 0.0f;
+    app->pan_y = 0.0f;
+    float cx, cy, cw, ch;
+    nebel_app_canvas_rect(app, vw, vh, &cx, &cy, &cw, &ch);
+    if (cw > 1.0f) {
+        float target = (float)app->orig_img.width / cw;
+        app->zoom = clampf(target, 0.25f, 8.0f);
+    }
+}
+
 static uint8_t *active_stroke_mask(NebelAppState *app) {
     if (!app || app->layer_count <= 0) return NULL;
     if (app->active_tool == NEBEL_TOOL_PROTECT) return app->protect_mask;
     return app->layers[app->active_layer].mask;
 }
 
-void nebel_app_stroke_begin(NebelAppState *app, float u, float v) {
+void nebel_app_stroke_begin_ex(NebelAppState *app, float u, float v, bool alt_erase) {
     if (!app || app->work_img.width <= 0 || app->layer_count <= 0) return;
+    app->stroke_alt_erase = alt_erase;
+    app->grad_dragging = false;
+
+    if (app->active_tool == NEBEL_TOOL_EYEDROPPER) {
+        nebel_app_sample_airlight(app, clampf(u, 0.0f, 1.0f), clampf(v, 0.0f, 1.0f));
+        nebel_app_push_undo(app);
+        nebel_app_set_status_key(app, "status_tint_sampled", "Sampled fog color from photo");
+        nebel_app_queue_audio(app, "assets/sounds/ui_click.wav", 0.35f);
+        return;
+    }
+
     if (app->active_tool == NEBEL_TOOL_SUN) {
         app->layers[app->active_layer].params.sun_x = clampf(u, 0.0f, 1.0f);
         app->layers[app->active_layer].params.sun_y = clampf(v, 0.0f, 1.0f);
         app->stroke_in_progress = true;
-        nebel_app_mark_dirty(app);
+        mark_param_dirty(app);
         return;
     }
 
@@ -470,41 +650,22 @@ void nebel_app_stroke_begin(NebelAppState *app, float u, float v) {
         app->stroke_in_progress = true;
         app->last_stroke_x = u;
         app->last_stroke_y = v;
-        nebel_depth_paint_brush(app->depth_map, app->work_img.width, app->work_img.height,
-                                u, v, u, v, app->brush.radius, app->brush.opacity,
-                                app->active_tool == NEBEL_TOOL_DEPTH_NEAR);
+        nebel_depth_paint_brush_soft(app->depth_map, app->work_img.width, app->work_img.height,
+                                     u, v, u, v, app->brush.radius, app->brush.opacity,
+                                     app->brush.softness,
+                                     app->active_tool == NEBEL_TOOL_DEPTH_NEAR);
         app->dirty_depth_gpu = true;
-        app->depth_is_neural = true; /* Prevent classical depth recompute from wiping manual edits */
+        app->depth_is_neural = true;
         nebel_app_mark_dirty(app);
         return;
     }
 
-    if (app->auto_depth_brush && app->active_tool == NEBEL_TOOL_FOG && app->depth_map) {
-        int w = app->work_img.width;
-        int h = app->work_img.height;
-        int cx = (int)(clampf(u, 0.0f, 1.0f) * (float)(w - 1) + 0.5f);
-        int cy = (int)(clampf(v, 0.0f, 1.0f) * (float)(h - 1) + 0.5f);
-        float sum = 0.0f;
-        int cnt = 0;
-        for (int dy = -2; dy <= 2; dy++) {
-            int py = cy + dy;
-            if (py < 0 || py >= h) continue;
-            for (int dx = -2; dx <= 2; dx++) {
-                int px = cx + dx;
-                if (px < 0 || px >= w) continue;
-                sum += app->depth_map[(size_t)py * (size_t)w + (size_t)px];
-                cnt++;
-            }
-        }
-        if (cnt > 0) {
-            float d_click = sum / (float)cnt;
-            float d_min = clampf(d_click - 0.14f, 0.0f, 0.85f);
-            app->layers[app->active_layer].params.depth_min = d_min;
-            nebel_fog_params_clamp(&app->layers[app->active_layer].params);
-            char msg[128];
-            snprintf(msg, sizeof(msg), "AutoLock: Near Depth %.2f (sampled %.2f)", d_min, d_click);
-            nebel_app_set_status(app, msg);
-        }
+    if (app->auto_depth_brush && app->active_tool == NEBEL_TOOL_FOG && !alt_erase && app->depth_map) {
+        float d_click = nebel_app_depth_at(app, u, v);
+        float d_min = clampf(d_click - 0.14f, 0.0f, 0.85f);
+        app->layers[app->active_layer].params.depth_min = d_min;
+        nebel_fog_params_clamp(&app->layers[app->active_layer].params);
+        nebel_app_set_status_key(app, "status_autolock_sampled", "AutoLock set Near Depth");
     }
 
     uint8_t *mask = active_stroke_mask(app);
@@ -516,7 +677,22 @@ void nebel_app_stroke_begin(NebelAppState *app, float u, float v) {
     app->stroke_in_progress = true;
     app->last_stroke_x = u;
     app->last_stroke_y = v;
-    bool erase = (app->active_tool == NEBEL_TOOL_ERASER);
+
+    if (app->active_tool == NEBEL_TOOL_GRADIENT) {
+        app->grad_x0 = u; app->grad_y0 = v;
+        app->grad_x1 = u; app->grad_y1 = v;
+        app->grad_dragging = true;
+        if (app->stroke_backup) {
+            nebel_brush_linear_gradient(mask, app->stroke_backup,
+                                        app->work_img.width, app->work_img.height,
+                                        u, v, u, v - 0.20f, app->brush.opacity, alt_erase);
+        }
+        app->dirty_masks_gpu = true;
+        nebel_app_mark_dirty(app);
+        return;
+    }
+
+    bool erase = (app->active_tool == NEBEL_TOOL_ERASER) || alt_erase;
     if (app->stroke_backup && app->stroke_envelope) {
         nebel_brush_stroke_envelope(mask, app->stroke_backup, app->stroke_envelope,
                                     app->work_img.width, app->work_img.height,
@@ -530,21 +706,26 @@ void nebel_app_stroke_begin(NebelAppState *app, float u, float v) {
     nebel_app_queue_audio(app, "assets/sounds/brush_soft.wav", 0.35f);
 }
 
+void nebel_app_stroke_begin(NebelAppState *app, float u, float v) {
+    nebel_app_stroke_begin_ex(app, u, v, false);
+}
+
 void nebel_app_stroke_move(NebelAppState *app, float u, float v) {
     if (!app || !app->stroke_in_progress || app->work_img.width <= 0) return;
     if (app->active_tool == NEBEL_TOOL_SUN) {
         app->layers[app->active_layer].params.sun_x = clampf(u, 0.0f, 1.0f);
         app->layers[app->active_layer].params.sun_y = clampf(v, 0.0f, 1.0f);
-        nebel_app_mark_dirty(app);
+        mark_param_dirty(app);
         return;
     }
 
     if ((app->active_tool == NEBEL_TOOL_DEPTH_NEAR || app->active_tool == NEBEL_TOOL_DEPTH_FAR) &&
         app->depth_map) {
-        nebel_depth_paint_brush(app->depth_map, app->work_img.width, app->work_img.height,
-                                app->last_stroke_x, app->last_stroke_y, u, v,
-                                app->brush.radius, app->brush.opacity,
-                                app->active_tool == NEBEL_TOOL_DEPTH_NEAR);
+        nebel_depth_paint_brush_soft(app->depth_map, app->work_img.width, app->work_img.height,
+                                     app->last_stroke_x, app->last_stroke_y, u, v,
+                                     app->brush.radius, app->brush.opacity,
+                                     app->brush.softness,
+                                     app->active_tool == NEBEL_TOOL_DEPTH_NEAR);
         app->last_stroke_x = u;
         app->last_stroke_y = v;
         app->dirty_depth_gpu = true;
@@ -554,7 +735,21 @@ void nebel_app_stroke_move(NebelAppState *app, float u, float v) {
 
     uint8_t *mask = active_stroke_mask(app);
     if (!mask) return;
-    bool erase = (app->active_tool == NEBEL_TOOL_ERASER);
+
+    if (app->active_tool == NEBEL_TOOL_GRADIENT) {
+        app->grad_x1 = u; app->grad_y1 = v;
+        if (app->stroke_backup) {
+            nebel_brush_linear_gradient(mask, app->stroke_backup,
+                                        app->work_img.width, app->work_img.height,
+                                        app->grad_x0, app->grad_y0, u, v,
+                                        app->brush.opacity, app->stroke_alt_erase);
+        }
+        app->dirty_masks_gpu = true;
+        nebel_app_mark_dirty(app);
+        return;
+    }
+
+    bool erase = (app->active_tool == NEBEL_TOOL_ERASER) || app->stroke_alt_erase;
     if (app->stroke_backup && app->stroke_envelope) {
         nebel_brush_stroke_envelope(mask, app->stroke_backup, app->stroke_envelope,
                                     app->work_img.width, app->work_img.height,
@@ -572,12 +767,16 @@ void nebel_app_stroke_move(NebelAppState *app, float u, float v) {
 void nebel_app_stroke_end(NebelAppState *app) {
     if (!app || !app->stroke_in_progress) return;
     app->stroke_in_progress = false;
-    push_undo(app);
+    app->grad_dragging = false;
+    app->stroke_alt_erase = false;
+    nebel_app_push_undo(app);
 }
 
 void nebel_app_stroke_cancel(NebelAppState *app) {
     if (!app || !app->stroke_in_progress) return;
     app->stroke_in_progress = false;
+    app->grad_dragging = false;
+    app->stroke_alt_erase = false;
     if (app->active_tool != NEBEL_TOOL_SUN &&
         app->active_tool != NEBEL_TOOL_DEPTH_NEAR &&
         app->active_tool != NEBEL_TOOL_DEPTH_FAR &&
@@ -593,24 +792,28 @@ void nebel_app_stroke_cancel(NebelAppState *app) {
 
 bool nebel_app_undo(NebelAppState *app) {
     if (!app || app->work_img.width <= 0) return false;
-    if (!nebel_undo_apply(&app->undo, -1, app->layers, &app->layer_count, &app->active_layer,
-                          app->protect_mask, app->work_img.width, app->work_img.height)) {
+    if (!nebel_undo_apply_ex(&app->undo, -1, app->layers, &app->layer_count, &app->active_layer,
+                             app->protect_mask, app->depth_map,
+                             app->work_img.width, app->work_img.height)) {
         return false;
     }
     app->dirty_masks_gpu = true;
-    nebel_app_mark_dirty(app);
+    app->dirty_depth_gpu = true;
+    mark_param_dirty(app);
     nebel_app_queue_audio(app, "assets/sounds/ui_click.wav", 0.35f);
     return true;
 }
 
 bool nebel_app_redo(NebelAppState *app) {
     if (!app || app->work_img.width <= 0) return false;
-    if (!nebel_undo_apply(&app->undo, 1, app->layers, &app->layer_count, &app->active_layer,
-                          app->protect_mask, app->work_img.width, app->work_img.height)) {
+    if (!nebel_undo_apply_ex(&app->undo, 1, app->layers, &app->layer_count, &app->active_layer,
+                             app->protect_mask, app->depth_map,
+                             app->work_img.width, app->work_img.height)) {
         return false;
     }
     app->dirty_masks_gpu = true;
-    nebel_app_mark_dirty(app);
+    app->dirty_depth_gpu = true;
+    mark_param_dirty(app);
     nebel_app_queue_audio(app, "assets/sounds/ui_click.wav", 0.35f);
     return true;
 }
@@ -621,6 +824,10 @@ bool nebel_app_compute_classical_depth(NebelAppState *app) {
                                              app->layers[app->active_layer].params.horizon_y,
                                              app->depth_map);
     if (ok) {
+        if (app->depth_orig) {
+            memcpy(app->depth_orig, app->depth_map,
+                   (size_t)app->work_img.width * (size_t)app->work_img.height * sizeof(float));
+        }
         app->depth_is_neural = false;
         app->dirty_depth_gpu = true;
         app->dirty_fluid_gpu = true;
@@ -632,6 +839,10 @@ bool nebel_app_set_external_depth(NebelAppState *app, const float *raw_depth, in
     if (!app || !app->work_img.rgba || !app->depth_map || !raw_depth) return false;
     bool ok = nebel_depth_refine_external(&app->work_img, raw_depth, w, h, app->depth_map);
     if (ok) {
+        if (app->depth_orig) {
+            memcpy(app->depth_orig, app->depth_map,
+                   (size_t)app->work_img.width * (size_t)app->work_img.height * sizeof(float));
+        }
         app->depth_is_neural = true;
         app->dirty_depth_gpu = true;
         app->dirty_fluid_gpu = true;
@@ -641,7 +852,7 @@ bool nebel_app_set_external_depth(NebelAppState *app, const float *raw_depth, in
             app->render_phase = NEBEL_PHASE_FLUID;
             app->render_progress = 0.35f;
         }
-        nebel_app_set_status(app, "AI Depth applied (RGB Guided Filter)");
+        nebel_app_set_status_key(app, "status_ai_depth", "AI Depth applied (RGB Guided Filter)");
     }
     return ok;
 }
@@ -662,6 +873,9 @@ bool nebel_app_set_external_depth_fused(NebelAppState *app,
     free(fused);
 
     if (ok) {
+        if (app->depth_orig) {
+            memcpy(app->depth_orig, app->depth_map, (size_t)w * (size_t)h * sizeof(float));
+        }
         app->depth_is_neural = true;
         app->depth_is_hd = true;
         app->dirty_depth_gpu = true;
@@ -671,15 +885,50 @@ bool nebel_app_set_external_depth_fused(NebelAppState *app,
             app->render_phase = NEBEL_PHASE_FLUID;
             app->render_progress = 0.38f;
         }
-        nebel_app_set_status(app, "HD PatchFusion Depth applied (RGB Guided Filter)");
+        nebel_app_set_status_key(app, "status_hd_depth", "HD PatchFusion Depth applied");
     }
     return ok;
+}
+
+bool nebel_app_reset_depth(NebelAppState *app) {
+    if (!app || !app->depth_map || !app->depth_orig || app->work_img.width <= 0) return false;
+    size_t wn = (size_t)app->work_img.width * (size_t)app->work_img.height;
+    memcpy(app->depth_map, app->depth_orig, wn * sizeof(float));
+    app->dirty_depth_gpu = true;
+    app->dirty_fluid_gpu = true;
+    mark_param_dirty(app);
+    nebel_app_push_undo(app);
+    nebel_app_set_status_key(app, "status_depth_reset", "Depth edits reset");
+    return true;
+}
+
+float nebel_app_depth_at(const NebelAppState *app, float u, float v) {
+    if (!app || !app->depth_map || app->work_img.width <= 0 || app->work_img.height <= 0) {
+        return 0.5f;
+    }
+    int w = app->work_img.width;
+    int h = app->work_img.height;
+    int cx = (int)(clampf(u, 0.0f, 1.0f) * (float)(w - 1) + 0.5f);
+    int cy = (int)(clampf(v, 0.0f, 1.0f) * (float)(h - 1) + 0.5f);
+    float sum = 0.0f;
+    int cnt = 0;
+    for (int dy = -2; dy <= 2; dy++) {
+        int py = cy + dy;
+        if (py < 0 || py >= h) continue;
+        for (int dx = -2; dx <= 2; dx++) {
+            int px = cx + dx;
+            if (px < 0 || px >= w) continue;
+            sum += app->depth_map[(size_t)py * (size_t)w + (size_t)px];
+            cnt++;
+        }
+    }
+    return cnt > 0 ? (sum / (float)cnt) : 0.5f;
 }
 
 void nebel_app_sample_airlight(NebelAppState *app, float u, float v) {
     if (!app || !app->work_img.rgba || app->layer_count <= 0) return;
     nebel_image_sample_airlight(&app->work_img, u, v, app->layers[app->active_layer].params.airlight);
-    nebel_app_mark_dirty(app);
+    mark_param_dirty(app);
 }
 
 void nebel_app_handle_gesture(NebelAppState *app, int vw, int vh, NebelGestureAction act) {
@@ -733,6 +982,20 @@ bool nebel_app_render_full(const NebelAppState *app, NebelImage *out) {
     NebelRenderQuality rq = {0};
     nebel_app_get_render_budget(app, NULL, &rq.ray_slices, &rq.shadow_steps, &rq.fluid_steps, NULL);
     rq.struct_tex = app->fog_struct_tex.rgba ? &app->fog_struct_tex : NULL;
+    rq.fog_only = false;
+    return nebel_fog_render_cpu_ex(&app->orig_img,
+                                   app->depth_map, app->work_img.width, app->work_img.height,
+                                   app->protect_mask, app->work_img.width, app->work_img.height,
+                                   app->layers, app->layer_count,
+                                   app->sensor_noise, &rq, out);
+}
+
+bool nebel_app_render_fog_only(const NebelAppState *app, NebelImage *out) {
+    if (!app || !app->orig_img.rgba || !out) return false;
+    NebelRenderQuality rq = {0};
+    nebel_app_get_render_budget(app, NULL, &rq.ray_slices, &rq.shadow_steps, &rq.fluid_steps, NULL);
+    rq.struct_tex = app->fog_struct_tex.rgba ? &app->fog_struct_tex : NULL;
+    rq.fog_only = true;
     return nebel_fog_render_cpu_ex(&app->orig_img,
                                    app->depth_map, app->work_img.width, app->work_img.height,
                                    app->protect_mask, app->work_img.width, app->work_img.height,
@@ -772,6 +1035,15 @@ bool nebel_app_export_tiff16(const NebelAppState *app, const char *path) {
     NebelImage rendered = {0};
     if (!nebel_app_render_full(app, &rendered)) return false;
     bool ok = nebel_image_save_tiff16(&rendered, path);
+    nebel_image_free(&rendered);
+    return ok;
+}
+
+bool nebel_app_export_fog_png16(const NebelAppState *app, const char *path) {
+    if (!app || !path) return false;
+    NebelImage rendered = {0};
+    if (!nebel_app_render_fog_only(app, &rendered)) return false;
+    bool ok = nebel_image_save_png16(&rendered, path);
     nebel_image_free(&rendered);
     return ok;
 }

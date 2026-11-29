@@ -13,6 +13,15 @@ static bool pt_in_rect(float px, float py, float x, float y, float w, float h) {
     return px >= x && px <= (x + w) && py >= y && py <= (y + h);
 }
 
+static bool pt_in_widget(const NebelUiState *ui, float x, float y, float w, float h) {
+    if (!ui) return false;
+    if (ui->clip_active && !pt_in_rect(ui->mouse_x, ui->mouse_y,
+                                       ui->clip_x, ui->clip_y, ui->clip_w, ui->clip_h)) {
+        return false;
+    }
+    return pt_in_rect(ui->mouse_x, ui->mouse_y, x, y, w, h);
+}
+
 static void push_cmd(NebelUiState *ui, const NebelUiDrawCmd *cmd) {
     if (!ui || !cmd || ui->cmd_count >= NEBEL_UI_MAX_CMDS) return;
     ui->cmds[ui->cmd_count++] = *cmd;
@@ -27,42 +36,15 @@ int nebel_utf8_char_count(const char *s) {
     return count;
 }
 
-void nebel_ui_init(NebelUiState *ui) {
-    if (!ui) return;
-    memset(ui, 0, sizeof(*ui));
-}
-
-void nebel_ui_begin_frame(NebelUiState *ui, int vw, int vh,
-                          float mx, float my, bool down, bool pressed, bool released) {
-    if (!ui) return;
-    ui->viewport_w = vw;
-    ui->viewport_h = vh;
-    ui->mouse_x = mx;
-    ui->mouse_y = my;
-    ui->mouse_down = down;
-    ui->mouse_pressed = pressed;
-    ui->mouse_released = released;
-    ui->pointer_over_ui = false;
-    ui->modal_active = false;
-    ui->last_hovered = false;
-    ui->hovered_widget = 0;
-    ui->has_tooltip = false;
-    ui->tooltip_text[0] = '\0';
-    ui->cmd_count = 0;
-}
-
-static void emit_deferred_tooltip(NebelUiState *ui) {
-    if (!ui->has_tooltip || !ui->tooltip_text[0] || ui->viewport_w <= 40 || ui->viewport_h <= 40) {
-        return;
-    }
-
-    /* Word-wrap UTF-8 text into up to 4 readable lines (~44 codepoints each) */
-    char lines[4][NEBEL_UI_TEXT_LEN];
+static int wrap_utf8_lines(const char *text, int max_chars_per_line,
+                           char out_lines[][NEBEL_UI_TEXT_LEN], int max_lines,
+                           int *out_max_chars) {
+    if (!text || max_chars_per_line < 6 || max_lines <= 0) return 0;
     int line_count = 0;
     int max_chars = 0;
-    const char *p = ui->tooltip_text;
+    const char *p = text;
 
-    while (*p && line_count < 4) {
+    while (*p && line_count < max_lines) {
         while (*p == ' ') p++;
         if (!*p) break;
 
@@ -71,7 +53,7 @@ static void emit_deferred_tooltip(NebelUiState *ui) {
         int chars = 0;
         int chars_at_space = 0;
 
-        while (*p && *p != '\n' && chars < 44) {
+        while (*p && *p != '\n' && chars < max_chars_per_line) {
             if (*p == ' ') {
                 last_space = p;
                 chars_at_space = chars;
@@ -97,12 +79,56 @@ static void emit_deferred_tooltip(NebelUiState *ui) {
 
         size_t len = (size_t)(line_end - line_start);
         if (len >= NEBEL_UI_TEXT_LEN) len = NEBEL_UI_TEXT_LEN - 1u;
-        memcpy(lines[line_count], line_start, len);
-        lines[line_count][len] = '\0';
+        memcpy(out_lines[line_count], line_start, len);
+        out_lines[line_count][len] = '\0';
         if (line_chars > max_chars) max_chars = line_chars;
         line_count++;
     }
+    if (out_max_chars) *out_max_chars = max_chars;
+    return line_count;
+}
 
+void nebel_ui_init(NebelUiState *ui) {
+    if (!ui) return;
+    memset(ui, 0, sizeof(*ui));
+}
+
+void nebel_ui_begin_frame(NebelUiState *ui, int vw, int vh,
+                          float mx, float my, bool down, bool pressed, bool released) {
+    if (!ui) return;
+    ui->viewport_w = vw;
+    ui->viewport_h = vh;
+    ui->mouse_x = mx;
+    ui->mouse_y = my;
+    ui->wheel_y = 0.0f;
+    ui->mouse_down = down;
+    ui->mouse_pressed = pressed;
+    ui->mouse_released = released;
+    ui->pointer_over_ui = false;
+    ui->modal_active = false;
+    ui->last_hovered = false;
+    ui->last_released = false;
+    ui->hovered_widget = 0;
+    ui->clip_active = false;
+    ui->has_tooltip = false;
+    ui->tooltip_text[0] = '\0';
+    ui->cmd_count = 0;
+}
+
+void nebel_ui_set_frame_extra(NebelUiState *ui, float wheel_y, uint64_t time_ms) {
+    if (!ui) return;
+    ui->wheel_y = wheel_y;
+    ui->time_ms = time_ms;
+}
+
+static void emit_deferred_tooltip(NebelUiState *ui) {
+    if (!ui->has_tooltip || !ui->tooltip_text[0] || ui->viewport_w <= 40 || ui->viewport_h <= 40) {
+        return;
+    }
+
+    char lines[4][NEBEL_UI_TEXT_LEN];
+    int max_chars = 0;
+    int line_count = wrap_utf8_lines(ui->tooltip_text, 44, lines, 4, &max_chars);
     if (line_count == 0) return;
 
     float bw = (float)max_chars * 7.6f + 22.0f;
@@ -117,7 +143,6 @@ static void emit_deferred_tooltip(NebelUiState *ui) {
     tx = clampf(tx, 8.0f, (float)ui->viewport_w - bw - 8.0f);
     ty = clampf(ty, 8.0f, (float)ui->viewport_h - bh - 8.0f);
 
-    /* Border + card background */
     NebelUiDrawCmd border = {0};
     border.type = NEBEL_UI_CMD_RECT;
     border.x = tx - 1.0f; border.y = ty - 1.0f;
@@ -141,16 +166,37 @@ static void emit_deferred_tooltip(NebelUiState *ui) {
 
 void nebel_ui_end_frame(NebelUiState *ui) {
     if (!ui) return;
+    if (ui->clip_active) {
+        nebel_ui_pop_clip(ui);
+    }
     emit_deferred_tooltip(ui);
     if (ui->mouse_released || !ui->mouse_down) {
         ui->active_widget = 0;
     }
 }
 
+void nebel_ui_push_clip(NebelUiState *ui, float x, float y, float w, float h) {
+    if (!ui) return;
+    ui->clip_active = true;
+    ui->clip_x = x; ui->clip_y = y; ui->clip_w = w; ui->clip_h = h;
+    NebelUiDrawCmd cmd = {0};
+    cmd.type = NEBEL_UI_CMD_CLIP_PUSH;
+    cmd.x = x; cmd.y = y; cmd.w = w; cmd.h = h;
+    push_cmd(ui, &cmd);
+}
+
+void nebel_ui_pop_clip(NebelUiState *ui) {
+    if (!ui) return;
+    ui->clip_active = false;
+    NebelUiDrawCmd cmd = {0};
+    cmd.type = NEBEL_UI_CMD_CLIP_POP;
+    push_cmd(ui, &cmd);
+}
+
 void nebel_ui_panel(NebelUiState *ui, float x, float y, float w, float h,
                     float r, float g, float b, float a) {
     if (!ui) return;
-    if (pt_in_rect(ui->mouse_x, ui->mouse_y, x, y, w, h)) {
+    if (pt_in_widget(ui, x, y, w, h)) {
         ui->pointer_over_ui = true;
     }
     NebelUiDrawCmd cmd = {0};
@@ -161,6 +207,17 @@ void nebel_ui_panel(NebelUiState *ui, float x, float y, float w, float h,
     push_cmd(ui, &cmd);
 }
 
+void nebel_ui_card(NebelUiState *ui, float x, float y, float w, float h) {
+    if (!ui) return;
+    NebelUiDrawCmd border = {0};
+    border.type = NEBEL_UI_CMD_RECT;
+    border.x = x - 1.0f; border.y = y - 1.0f; border.w = w + 2.0f; border.h = h + 2.0f;
+    border.radius = 7.0f;
+    border.color[0] = 0.16f; border.color[1] = 0.19f; border.color[2] = 0.24f; border.color[3] = 0.90f;
+    push_cmd(ui, &border);
+    nebel_ui_panel(ui, x, y, w, h, 0.105f, 0.118f, 0.142f, 0.95f);
+}
+
 void nebel_ui_label(NebelUiState *ui, float x, float y, const char *text,
                     float r, float g, float b, float a) {
     if (!ui || !text) return;
@@ -168,8 +225,22 @@ void nebel_ui_label(NebelUiState *ui, float x, float y, const char *text,
     cmd.type = NEBEL_UI_CMD_TEXT;
     cmd.x = x; cmd.y = y;
     cmd.color[0] = r; cmd.color[1] = g; cmd.color[2] = b; cmd.color[3] = a;
-    snprintf(cmd.text, sizeof(cmd.text), "%s", text);
+    snprintf(cmd.text, sizeof(cmd.text), "%.127s", text);
     push_cmd(ui, &cmd);
+}
+
+int nebel_ui_wrapped_label(NebelUiState *ui, float x, float y, float max_w, float line_h,
+                           const char *text, float r, float g, float b, float a) {
+    if (!ui || !text || max_w < 30.0f) return 0;
+    int max_chars = (int)(max_w / 7.5f);
+    if (max_chars < 10) max_chars = 10;
+    if (max_chars > 90) max_chars = 90;
+    char lines[6][NEBEL_UI_TEXT_LEN];
+    int count = wrap_utf8_lines(text, max_chars, lines, 6, NULL);
+    for (int i = 0; i < count; i++) {
+        nebel_ui_label(ui, x, y + (float)i * line_h, lines[i], r, g, b, a);
+    }
+    return count;
 }
 
 void nebel_ui_ring(NebelUiState *ui, float cx, float cy, float radius,
@@ -182,29 +253,46 @@ void nebel_ui_ring(NebelUiState *ui, float cx, float cy, float radius,
     push_cmd(ui, &cmd);
 }
 
+void nebel_ui_line(NebelUiState *ui, float x0, float y0, float x1, float y1, float thickness,
+                   float r, float g, float b, float a) {
+    if (!ui) return;
+    NebelUiDrawCmd cmd = {0};
+    cmd.type = NEBEL_UI_CMD_LINE;
+    cmd.x = x0; cmd.y = y0; cmd.w = x1; cmd.h = y1;
+    cmd.radius = thickness > 0.5f ? thickness : 1.5f;
+    cmd.color[0] = r; cmd.color[1] = g; cmd.color[2] = b; cmd.color[3] = a;
+    push_cmd(ui, &cmd);
+}
+
 static bool button_internal(NebelUiState *ui, uint32_t id, float x, float y, float w, float h,
-                            const char *label, bool active_highlight, bool accent, int icon_id) {
+                            const char *label, bool active_highlight, bool disabled,
+                            bool accent, int icon_id) {
     if (!ui || id == 0) return false;
-    bool hover = pt_in_rect(ui->mouse_x, ui->mouse_y, x, y, w, h);
+    bool hover = pt_in_widget(ui, x, y, w, h);
     ui->last_hovered = hover;
+    ui->last_released = false;
     if (hover) {
         ui->pointer_over_ui = true;
         ui->hovered_widget = id;
     }
 
     bool clicked = false;
-    if (hover && ui->mouse_pressed) {
-        ui->active_widget = id;
-    }
-    if (ui->active_widget == id && ui->mouse_released && hover) {
-        clicked = true;
+    if (!disabled) {
+        if (hover && ui->mouse_pressed) {
+            ui->active_widget = id;
+        }
+        if (ui->active_widget == id && ui->mouse_released && hover) {
+            clicked = true;
+        }
     }
 
     NebelUiDrawCmd bg = {0};
     bg.type = NEBEL_UI_CMD_RECT;
     bg.x = x; bg.y = y; bg.w = w; bg.h = h;
     bg.radius = 5.0f;
-    if (accent) {
+    if (disabled) {
+        bg.color[0] = 0.13f; bg.color[1] = 0.145f; bg.color[2] = 0.17f; bg.color[3] = 0.72f;
+    } else if (accent) {
         if (active_highlight) {
             bg.color[0] = hover ? 0.92f : 0.84f;
             bg.color[1] = hover ? 0.56f : 0.48f;
@@ -217,64 +305,87 @@ static bool button_internal(NebelUiState *ui, uint32_t id, float x, float y, flo
             bg.color[3] = 0.96f;
         }
     } else if (active_highlight) {
-        bg.color[0] = 0.25f; bg.color[1] = 0.48f; bg.color[2] = 0.68f; bg.color[3] = 0.95f;
+        bg.color[0] = 0.24f; bg.color[1] = 0.49f; bg.color[2] = 0.72f; bg.color[3] = 0.96f;
     } else if (hover) {
-        bg.color[0] = 0.24f; bg.color[1] = 0.27f; bg.color[2] = 0.31f; bg.color[3] = 0.95f;
+        bg.color[0] = 0.24f; bg.color[1] = 0.27f; bg.color[2] = 0.32f; bg.color[3] = 0.96f;
     } else {
-        bg.color[0] = 0.16f; bg.color[1] = 0.18f; bg.color[2] = 0.21f; bg.color[3] = 0.92f;
+        bg.color[0] = 0.16f; bg.color[1] = 0.18f; bg.color[2] = 0.215f; bg.color[3] = 0.92f;
     }
     push_cmd(ui, &bg);
 
+    float txt_a = disabled ? 0.40f : 1.0f;
     if (icon_id >= 0) {
         NebelUiDrawCmd ic = {0};
         ic.type = NEBEL_UI_CMD_ICON;
         ic.icon_id = icon_id;
-        float isz = h * 0.56f;
-        ic.x = label && label[0] ? (x + 8.0f) : (x + (w - isz) * 0.5f);
+        float isz = h * 0.54f;
+        ic.x = label && label[0] ? (x + 7.0f) : (x + (w - isz) * 0.5f);
         ic.y = y + (h - isz) * 0.5f;
         ic.w = isz; ic.h = isz;
-        ic.color[0] = 0.95f; ic.color[1] = 0.97f; ic.color[2] = 0.99f; ic.color[3] = 1.0f;
+        ic.color[0] = 0.95f; ic.color[1] = 0.97f; ic.color[2] = 0.99f; ic.color[3] = txt_a;
         push_cmd(ui, &ic);
     }
 
     if (label && label[0]) {
-        float tx = icon_id >= 0 ? (x + h * 0.65f + 10.0f) : (x + 8.0f);
+        float tx = icon_id >= 0 ? (x + h * 0.62f + 9.0f) : (x + 7.0f);
         if (icon_id < 0) {
             float est_w = (float)nebel_utf8_char_count(label) * 7.2f;
-            if (est_w + 12.0f < w) {
+            if (est_w + 10.0f < w) {
                 tx = x + (w - est_w) * 0.5f;
             }
         }
-        nebel_ui_label(ui, tx, y + h * 0.5f - 6.0f, label, 0.95f, 0.97f, 0.99f, 1.0f);
+        nebel_ui_label(ui, tx, y + h * 0.5f - 6.0f, label, 0.95f, 0.97f, 0.99f, txt_a);
     }
     return clicked;
 }
 
+bool nebel_ui_button_ex(NebelUiState *ui, uint32_t id, float x, float y, float w, float h,
+                        const char *label, bool active_highlight, bool disabled, int icon_id) {
+    return button_internal(ui, id, x, y, w, h, label, active_highlight, disabled, false, icon_id);
+}
+
 bool nebel_ui_button(NebelUiState *ui, uint32_t id, float x, float y, float w, float h,
                      const char *label, bool active_highlight, int icon_id) {
-    return button_internal(ui, id, x, y, w, h, label, active_highlight, false, icon_id);
+    return button_internal(ui, id, x, y, w, h, label, active_highlight, false, false, icon_id);
 }
 
 bool nebel_ui_accent_button(NebelUiState *ui, uint32_t id, float x, float y, float w, float h,
                             const char *label, bool pulsing, int icon_id) {
-    return button_internal(ui, id, x, y, w, h, label, pulsing, true, icon_id);
+    return button_internal(ui, id, x, y, w, h, label, pulsing, false, true, icon_id);
 }
 
-bool nebel_ui_slider(NebelUiState *ui, uint32_t id, float x, float y, float w, float h,
-                     const char *label, float *value, float min_v, float max_v) {
+bool nebel_ui_slider_ex(NebelUiState *ui, uint32_t id, float x, float y, float w, float h,
+                        const char *label, float *value, float min_v, float max_v,
+                        float default_v, bool has_default, const char *val_text) {
     if (!ui || !value || id == 0 || max_v <= min_v) return false;
-    bool hover = pt_in_rect(ui->mouse_x, ui->mouse_y, x, y, w, h);
+    bool hover = pt_in_widget(ui, x, y, w, h);
     ui->last_hovered = hover;
+    ui->last_released = false;
     if (hover) {
         ui->pointer_over_ui = true;
         ui->hovered_widget = id;
     }
 
+    bool changed = false;
     if (hover && ui->mouse_pressed) {
-        ui->active_widget = id;
+        bool dbl = has_default && (ui->last_click_widget == id) &&
+                   (ui->time_ms > 0 && ui->time_ms - ui->last_click_ms <= 360u);
+        ui->last_click_widget = id;
+        ui->last_click_ms = ui->time_ms;
+        if (dbl) {
+            float dv = clampf(default_v, min_v, max_v);
+            if (dv != *value) {
+                *value = dv;
+                changed = true;
+            }
+            ui->last_released = true;
+            ui->last_click_widget = 0;
+            ui->active_widget = 0;
+        } else {
+            ui->active_widget = id;
+        }
     }
 
-    bool changed = false;
     if (ui->active_widget == id && ui->mouse_down && w > 1.0f) {
         ui->pointer_over_ui = true;
         float t = clampf((ui->mouse_x - x) / w, 0.0f, 1.0f);
@@ -284,43 +395,60 @@ bool nebel_ui_slider(NebelUiState *ui, uint32_t id, float x, float y, float w, f
             changed = true;
         }
     }
+    if (ui->active_widget == id && ui->mouse_released) {
+        ui->last_released = true;
+    }
 
     float norm = clampf((*value - min_v) / (max_v - min_v), 0.0f, 1.0f);
+    float track_y = y + h * 0.74f;
 
     NebelUiDrawCmd track = {0};
     track.type = NEBEL_UI_CMD_RECT;
-    track.x = x; track.y = y + h * 0.68f; track.w = w; track.h = 5.0f;
-    track.radius = 2.5f;
-    track.color[0] = 0.22f; track.color[1] = 0.25f; track.color[2] = 0.29f; track.color[3] = 1.0f;
+    track.x = x; track.y = track_y; track.w = w; track.h = 4.5f;
+    track.radius = 2.25f;
+    track.color[0] = 0.22f; track.color[1] = 0.25f; track.color[2] = 0.30f; track.color[3] = 1.0f;
     push_cmd(ui, &track);
 
     NebelUiDrawCmd fill = track;
     fill.w = w * norm;
-    fill.color[0] = 0.36f; fill.color[1] = 0.65f; fill.color[2] = 0.88f; fill.color[3] = 1.0f;
+    fill.color[0] = 0.34f; fill.color[1] = 0.64f; fill.color[2] = 0.88f; fill.color[3] = 1.0f;
     push_cmd(ui, &fill);
 
     NebelUiDrawCmd thumb = {0};
     thumb.type = NEBEL_UI_CMD_RECT;
-    thumb.w = 10.0f; thumb.h = 13.0f;
-    thumb.x = x + w * norm - 5.0f;
-    thumb.y = y + h * 0.68f - 4.0f;
+    thumb.w = 9.0f; thumb.h = 11.0f;
+    thumb.x = clampf(x + w * norm - 4.5f, x, x + w - 9.0f);
+    thumb.y = track_y - 3.25f;
     thumb.radius = 3.5f;
-    thumb.color[0] = 0.93f; thumb.color[1] = 0.96f; thumb.color[2] = 0.99f; thumb.color[3] = 1.0f;
+    thumb.color[0] = 0.94f; thumb.color[1] = 0.97f; thumb.color[2] = 1.00f; thumb.color[3] = 1.0f;
     push_cmd(ui, &thumb);
 
+    /* Left-aligned label, right-aligned formatted value (Lightroom style, zero descender overlap) */
     if (label && label[0]) {
-        char buf[NEBEL_UI_TEXT_LEN];
-        snprintf(buf, sizeof(buf), "%s: %.2f", label, *value);
-        nebel_ui_label(ui, x, y, buf, 0.85f, 0.88f, 0.92f, 1.0f);
+        nebel_ui_label(ui, x, y, label, 0.84f, 0.88f, 0.93f, 1.0f);
     }
+    char vbuf[32];
+    const char *vstr = val_text;
+    if (!vstr || !vstr[0]) {
+        snprintf(vbuf, sizeof(vbuf), "%.2f", *value);
+        vstr = vbuf;
+    }
+    float vw_est = (float)nebel_utf8_char_count(vstr) * 7.2f;
+    nebel_ui_label(ui, x + w - vw_est, y, vstr, 0.66f, 0.78f, 0.90f, 1.0f);
     return changed;
+}
+
+bool nebel_ui_slider(NebelUiState *ui, uint32_t id, float x, float y, float w, float h,
+                     const char *label, float *value, float min_v, float max_v) {
+    return nebel_ui_slider_ex(ui, id, x, y, w, h, label, value, min_v, max_v, 0.0f, false, NULL);
 }
 
 bool nebel_ui_checkbox(NebelUiState *ui, uint32_t id, float x, float y, float w, float h,
                        const char *label, bool checked) {
     if (!ui || id == 0) return false;
-    bool hover = pt_in_rect(ui->mouse_x, ui->mouse_y, x, y, w, h);
+    bool hover = pt_in_widget(ui, x, y, w, h);
     ui->last_hovered = hover;
+    ui->last_released = false;
     if (hover) {
         ui->pointer_over_ui = true;
         ui->hovered_widget = id;
@@ -341,7 +469,7 @@ bool nebel_ui_checkbox(NebelUiState *ui, uint32_t id, float x, float y, float w,
     if (hover) {
         bg.color[0] = 0.21f; bg.color[1] = 0.24f; bg.color[2] = 0.29f; bg.color[3] = 0.92f;
     } else {
-        bg.color[0] = 0.13f; bg.color[1] = 0.15f; bg.color[2] = 0.18f; bg.color[3] = 0.78f;
+        bg.color[0] = 0.13f; bg.color[1] = 0.15f; bg.color[2] = 0.185f; bg.color[3] = 0.78f;
     }
     push_cmd(ui, &bg);
 

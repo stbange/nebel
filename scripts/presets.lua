@@ -1,9 +1,23 @@
--- Nebel Photographer Fog Presets (MIT License)
+-- Nebel Photographer Fog Presets & Custom User Presets (MIT License)
 -- Edit or add presets here without recompiling the C engine (press F5 to reload).
 
 local i18n = require("i18n")
 
-local M = {}
+local M = {
+    active_name = nil,
+    custom_order = {},
+    custom = {},
+}
+
+M.classic_order = {
+    "Morning Valley", "Woodland Mist",
+    "Backlit Wildlife", "Moody Overcast",
+}
+
+M.wesch_order = {
+    "Birch Silence", "Autumn Veil",
+    "White Stillness", "River Drift",
+}
 
 M.order = {
     "Morning Valley", "Woodland Mist",
@@ -34,6 +48,16 @@ M.tip_keys = {
     ["River Drift"]      = "tip_preset_river",
 }
 
+M.param_keys = {
+    "density", "height_falloff", "horizon_y",
+    "depth_min", "depth_max", "depth_feather", "opacity",
+    "airlight_r", "airlight_g", "airlight_b",
+    "sun_x", "sun_y", "sun_strength", "sun_anisotropy",
+    "noise_scale", "noise_amount", "bloom_amount", "god_rays",
+    "shadow_pool", "fluid_flow", "delight_strength",
+    "grain_match", "edge_refine", "struct_procedural", "struct_texture",
+}
+
 M.presets = {
     ["Morning Valley"] = {
         density = 1.65,
@@ -41,6 +65,8 @@ M.presets = {
         horizon_y = 0.44,
         depth_min = 0.40,
         depth_max = 0.96,
+        depth_feather = 0.09,
+        opacity = 1.0,
         airlight_r = 0.80,
         airlight_g = 0.86,
         airlight_b = 0.94,
@@ -66,6 +92,8 @@ M.presets = {
         horizon_y = 0.36,
         depth_min = 0.42,
         depth_max = 1.0,
+        depth_feather = 0.12,
+        opacity = 1.0,
         airlight_r = 0.70,
         airlight_g = 0.79,
         airlight_b = 0.80,
@@ -91,6 +119,8 @@ M.presets = {
         horizon_y = 0.24,
         depth_min = 0.44,
         depth_max = 1.0,
+        depth_feather = 0.10,
+        opacity = 1.0,
         airlight_r = 0.96,
         airlight_g = 0.82,
         airlight_b = 0.60,
@@ -116,6 +146,8 @@ M.presets = {
         horizon_y = 0.40,
         depth_min = 0.34,
         depth_max = 1.0,
+        depth_feather = 0.11,
+        opacity = 1.0,
         airlight_r = 0.64,
         airlight_g = 0.70,
         airlight_b = 0.78,
@@ -142,6 +174,8 @@ M.presets = {
         horizon_y = 0.22,
         depth_min = 0.36,
         depth_max = 1.0,
+        depth_feather = 0.16,
+        opacity = 1.0,
         airlight_r = 0.84,
         airlight_g = 0.86,
         airlight_b = 0.88,
@@ -167,6 +201,8 @@ M.presets = {
         horizon_y = 0.24,
         depth_min = 0.40,
         depth_max = 1.0,
+        depth_feather = 0.14,
+        opacity = 1.0,
         airlight_r = 0.95,
         airlight_g = 0.86,
         airlight_b = 0.70,
@@ -192,6 +228,8 @@ M.presets = {
         horizon_y = 0.12,
         depth_min = 0.36,
         depth_max = 1.0,
+        depth_feather = 0.18,
+        opacity = 1.0,
         airlight_r = 0.90,
         airlight_g = 0.92,
         airlight_b = 0.95,
@@ -217,6 +255,8 @@ M.presets = {
         horizon_y = 0.50,
         depth_min = 0.38,
         depth_max = 0.94,
+        depth_feather = 0.08,
+        opacity = 1.0,
         airlight_r = 0.76,
         airlight_g = 0.82,
         airlight_b = 0.90,
@@ -238,8 +278,18 @@ M.presets = {
     },
 }
 
+function M.clear_active()
+    M.active_name = nil
+end
+
+function M.swatch_rgb(name)
+    local p = M.presets[name] or M.custom[name]
+    if not p then return 0.75, 0.82, 0.90 end
+    return p.airlight_r or 0.78, p.airlight_g or 0.84, p.airlight_b or 0.90
+end
+
 function M.apply(name)
-    local p = M.presets[name]
+    local p = M.presets[name] or M.custom[name]
     if not p or nebel.layers.count() < 1 then
         return false
     end
@@ -247,8 +297,89 @@ function M.apply(name)
     for k, v in pairs(p) do
         nebel.layers.set(idx, k, v)
     end
+    M.active_name = name
+    nebel.view.push_undo()
     nebel.view.set_status(i18n.t("status_preset"))
     nebel.audio.play("assets/sounds/ui_click.wav", 0.4)
+    return true
+end
+
+function M.save_custom()
+    local lines = {}
+    for _, name in ipairs(M.custom_order) do
+        local p = M.custom[name]
+        if p then
+            lines[#lines + 1] = "[" .. name .. "]"
+            for _, k in ipairs(M.param_keys) do
+                if p[k] ~= nil then
+                    lines[#lines + 1] = string.format("%s=%.4f", k, p[k])
+                end
+            end
+        end
+    end
+    return nebel.io.write_pref_text("user_presets.txt", table.concat(lines, "\n") .. "\n")
+end
+
+function M.load_custom()
+    M.custom_order = {}
+    M.custom = {}
+    local raw = nebel.io.read_pref_text("user_presets.txt")
+    if not raw or raw == "" then return end
+    local cur = nil
+    for line in raw:gmatch("[^\r\n]+") do
+        local header = line:match("^%[(.+)%]$")
+        if header and header ~= "" then
+            if not M.custom[header] and #M.custom_order < 8 then
+                M.custom[header] = {}
+                M.custom_order[#M.custom_order + 1] = header
+            end
+            cur = M.custom[header]
+        elseif cur then
+            local k, v = line:match("^([%w_]+)=([%-%.%d]+)$")
+            if k and v then
+                local num = tonumber(v)
+                if num then cur[k] = num end
+            end
+        end
+    end
+end
+
+function M.save_current()
+    if nebel.layers.count() < 1 or #M.custom_order >= 8 then
+        return nil
+    end
+    local idx = nebel.layers.active()
+    local n = #M.custom_order + 1
+    local name = "Look " .. n
+    while M.custom[name] do
+        n = n + 1
+        name = "Look " .. n
+    end
+    local p = {}
+    for _, k in ipairs(M.param_keys) do
+        local v = nebel.layers.get(idx, k)
+        if v ~= nil then p[k] = v end
+    end
+    M.custom[name] = p
+    M.custom_order[#M.custom_order + 1] = name
+    M.active_name = name
+    M.save_custom()
+    nebel.view.set_toast(i18n.t("status_preset_saved") .. ": " .. name, 2400)
+    nebel.view.set_status(i18n.t("status_preset_saved"))
+    return name
+end
+
+function M.delete_custom(name)
+    if not M.custom[name] then return false end
+    M.custom[name] = nil
+    for i, k in ipairs(M.custom_order) do
+        if k == name then
+            table.remove(M.custom_order, i)
+            break
+        end
+    end
+    if M.active_name == name then M.active_name = nil end
+    M.save_custom()
     return true
 end
 

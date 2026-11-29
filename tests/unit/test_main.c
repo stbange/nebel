@@ -4,6 +4,7 @@
 #include "core/fog_layer.h"
 #include "core/image.h"
 #include "core/manifest.h"
+#include "core/project.h"
 #include "core/touch.h"
 #include "core/ui_state.h"
 #include "core/undo.h"
@@ -556,7 +557,7 @@ static void test_brush_and_fog_module(void) {
     sl.params.grain_match = 0.0f;
     sl.params.edge_refine = 0.0f;
     sl.params.fluid_flow = 0.0f;
-    NebelRenderQuality sq = { 10, 0, 0, &struct_tex };
+    NebelRenderQuality sq = { 10, 0, 0, &struct_tex, false };
 
     NebelImage m_out[4] = { {0}, {0}, {0}, {0} };
     float m_var[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -1040,12 +1041,464 @@ static void test_app_and_lua_bridge(void) {
     nebel_app_free(&app);
 }
 
+/* Helpers to build synthetic TIFF (BE/LE, uncompressed/Deflate) & JPEG EXIF payloads */
+static void put_u16_be(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)(v & 0xFF); }
+static void put_u32_be(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)((v >> 16) & 0xFF);
+    p[2] = (uint8_t)((v >> 8) & 0xFF); p[3] = (uint8_t)(v & 0xFF);
+}
+static void put_u16_le(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v & 0xFF); p[1] = (uint8_t)(v >> 8); }
+static void put_u32_le(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFF); p[1] = (uint8_t)((v >> 8) & 0xFF);
+    p[2] = (uint8_t)((v >> 16) & 0xFF); p[3] = (uint8_t)(v >> 24);
+}
+
+static uint8_t *build_synth_tiff(bool be, int w, int h, int spp, int bps, int comp,
+                                 const uint8_t *strip, size_t strip_len, size_t *out_len) {
+    uint32_t ifd_off = 8u;
+    uint16_t nent = 8u;
+    uint32_t bps_off = ifd_off + 2u + nent * 12u + 4u;
+    uint32_t data_off = bps_off + (uint32_t)(spp * 2);
+    size_t total = data_off + strip_len;
+    uint8_t *buf = (uint8_t *)calloc(1, total);
+    if (!buf) return NULL;
+    buf[0] = be ? 'M' : 'I'; buf[1] = be ? 'M' : 'I';
+    if (be) { put_u16_be(buf + 2, 42); put_u32_be(buf + 4, ifd_off); }
+    else    { put_u16_le(buf + 2, 42); put_u32_le(buf + 4, ifd_off); }
+    uint8_t *p = buf + ifd_off;
+    if (be) put_u16_be(p, nent); else put_u16_le(p, nent);
+    p += 2;
+
+    uint16_t tags[8] = {256, 257, 258, 259, 273, 274, 277, 279};
+    uint16_t types[8] = {4, 4, 3, 3, 4, 3, 3, 4};
+    uint32_t cnts[8] = {1, 1, (uint32_t)spp, 1, 1, 1, 1, 1};
+    uint32_t vals[8] = {(uint32_t)w, (uint32_t)h, bps_off, (uint32_t)comp, data_off, 1, (uint32_t)spp, (uint32_t)strip_len};
+    for (int i = 0; i < 8; i++) {
+        if (be) {
+            put_u16_be(p, tags[i]); put_u16_be(p + 2, types[i]); put_u32_be(p + 4, cnts[i]);
+            if (types[i] == 3 && cnts[i] == 1) put_u16_be(p + 8, (uint16_t)vals[i]);
+            else put_u32_be(p + 8, vals[i]);
+        } else {
+            put_u16_le(p, tags[i]); put_u16_le(p + 2, types[i]); put_u32_le(p + 4, cnts[i]);
+            if (types[i] == 3 && cnts[i] == 1) put_u16_le(p + 8, (uint16_t)vals[i]);
+            else put_u32_le(p + 8, vals[i]);
+        }
+        p += 12;
+    }
+    for (int c = 0; c < spp; c++) {
+        if (be) put_u16_be(buf + bps_off + c * 2, (uint16_t)bps);
+        else    put_u16_le(buf + bps_off + c * 2, (uint16_t)bps);
+    }
+    memcpy(buf + data_off, strip, strip_len);
+    *out_len = total;
+    return buf;
+}
+
+static void test_v31_features(void) {
+    /* 1. 16-bit PNG & TIFF decoding (LE/BE, uncompressed & Deflate, malformed) + Zlib */
+    NebelImage src = make_synthetic_scene(24, 16);
+    CHECK(nebel_image_save_png16(&src, "/tmp/nebel_v31_16.png"));
+    NebelImage png16_in = {0};
+    CHECK(nebel_image_load_file(&png16_in, "/tmp/nebel_v31_16.png"));
+    CHECK(png16_in.width == 24 && png16_in.height == 16);
+    CHECK_NEAR(png16_in.rgba[0], src.rgba[0], 0.02f);
+    nebel_image_free(&png16_in);
+
+    CHECK(nebel_image_save_tiff16(&src, "/tmp/nebel_v31_16.tiff"));
+    NebelImage tif16_in = {0};
+    CHECK(nebel_image_load_file(&tif16_in, "/tmp/nebel_v31_16.tiff"));
+    CHECK(tif16_in.width == 24 && tif16_in.height == 16);
+    CHECK_NEAR(tif16_in.rgba[0], src.rgba[0], 0.02f);
+    nebel_image_free(&tif16_in);
+
+    /* Big-Endian 8-bit RGB uncompressed TIFF */
+    uint8_t raw8[4 * 3 * 3];
+    for (size_t i = 0; i < sizeof(raw8); i++) raw8[i] = (uint8_t)(40 + (i * 7) % 200);
+    size_t tlen = 0;
+    uint8_t *be_tif = build_synth_tiff(true, 4, 3, 3, 8, 1, raw8, sizeof(raw8), &tlen);
+    CHECK(be_tif != NULL);
+    NebelImage decoded = {0};
+    CHECK(nebel_image_load_memory(&decoded, be_tif, tlen));
+    CHECK(decoded.width == 4 && decoded.height == 3);
+    nebel_image_free(&decoded);
+    free(be_tif);
+
+    /* Little-Endian 8-bit RGBA Deflate TIFF (compression=8) */
+    uint8_t raw8a[4 * 3 * 4];
+    for (size_t i = 0; i < sizeof(raw8a); i++) raw8a[i] = (uint8_t)(20 + (i * 5) % 220);
+    uint8_t *zbuf = NULL;
+    size_t zlen = 0;
+    CHECK(nebel_zlib_compress(raw8a, sizeof(raw8a), &zbuf, &zlen));
+    uint8_t *zout = NULL;
+    size_t zout_len = 0;
+    CHECK(nebel_zlib_decompress(zbuf, zlen, &zout, &zout_len));
+    CHECK(zout_len == sizeof(raw8a) && memcmp(zout, raw8a, sizeof(raw8a)) == 0);
+    free(zout);
+    CHECK(!nebel_zlib_compress(NULL, 0, &zbuf, &zlen));
+    CHECK(!nebel_zlib_decompress(NULL, 0, &zout, &zout_len));
+
+    uint8_t *def_tif = build_synth_tiff(false, 4, 3, 4, 8, 8, zbuf, zlen, &tlen);
+    CHECK(def_tif != NULL);
+    CHECK(nebel_image_load_memory(&decoded, def_tif, tlen));
+    CHECK(decoded.width == 4 && decoded.height == 3);
+    nebel_image_free(&decoded);
+    free(def_tif);
+    free(zbuf);
+
+    /* Big-Endian 16-bit RGBA Deflate TIFF (compression=32946) */
+    uint8_t raw16a[4 * 3 * 8];
+    for (size_t i = 0; i < sizeof(raw16a); i += 2) { raw16a[i] = 0x80; raw16a[i + 1] = 0x20; }
+    CHECK(nebel_zlib_compress(raw16a, sizeof(raw16a), &zbuf, &zlen));
+    uint8_t *def16_tif = build_synth_tiff(true, 4, 3, 4, 16, 32946, zbuf, zlen, &tlen);
+    CHECK(def16_tif != NULL);
+    CHECK(nebel_image_load_memory(&decoded, def16_tif, tlen));
+    CHECK(decoded.width == 4 && decoded.height == 3);
+    nebel_image_free(&decoded);
+    free(def16_tif);
+    free(zbuf);
+
+    /* Malformed TIFF header rejected safely */
+    uint8_t bad_tif[16] = {'I','I',42,0, 99,0,0,0, 0,0,0,0, 0,0,0,0};
+    CHECK(!nebel_image_load_memory(&decoded, bad_tif, sizeof(bad_tif)));
+
+    /* JPEG EXIF orientation 1..8 (both LE & BE EXIF headers wrapped around valid JPEG!) */
+    CHECK(nebel_image_save_jpg(&src, "/tmp/nebel_v31_exif.jpg", 90));
+    FILE *jf = fopen("/tmp/nebel_v31_exif.jpg", "rb");
+    CHECK(jf != NULL);
+    fseek(jf, 0, SEEK_END);
+    long jsz = ftell(jf);
+    rewind(jf);
+    uint8_t *jraw = (uint8_t *)malloc((size_t)jsz);
+    CHECK(fread(jraw, 1, (size_t)jsz, jf) == (size_t)jsz);
+    fclose(jf);
+    for (int be_i = 0; be_i < 2; be_i++) {
+        bool be = (be_i == 1);
+        for (int orient = 2; orient <= 8; orient++) {
+            uint8_t app1[34];
+            memset(app1, 0, sizeof(app1));
+            app1[0] = 0xFF; app1[1] = 0xE1;
+            app1[2] = 0x00; app1[3] = 32;
+            memcpy(app1 + 4, "Exif\0\0", 6);
+            app1[10] = be ? 'M' : 'I'; app1[11] = be ? 'M' : 'I';
+            if (be) {
+                put_u16_be(app1 + 12, 42); put_u32_be(app1 + 14, 8);
+                put_u16_be(app1 + 18, 1); put_u16_be(app1 + 20, 0x0112);
+                put_u16_be(app1 + 22, 3); put_u32_be(app1 + 24, 1);
+                put_u16_be(app1 + 28, (uint16_t)orient);
+            } else {
+                put_u16_le(app1 + 12, 42); put_u32_le(app1 + 14, 8);
+                put_u16_le(app1 + 18, 1); put_u16_le(app1 + 20, 0x0112);
+                put_u16_le(app1 + 22, 3); put_u32_le(app1 + 24, 1);
+                put_u16_le(app1 + 28, (uint16_t)orient);
+            }
+            size_t mlen = (size_t)jsz + sizeof(app1);
+            uint8_t *jex = (uint8_t *)malloc(mlen);
+            jex[0] = jraw[0]; jex[1] = jraw[1];
+            memcpy(jex + 2, app1, sizeof(app1));
+            memcpy(jex + 2 + sizeof(app1), jraw + 2, (size_t)jsz - 2u);
+            NebelImage oi = {0};
+            CHECK(nebel_image_load_memory(&oi, jex, mlen));
+            if (orient >= 5) {
+                CHECK(oi.width == 16 && oi.height == 24);
+            } else {
+                CHECK(oi.width == 24 && oi.height == 16);
+            }
+            nebel_image_free(&oi);
+            free(jex);
+        }
+    }
+    free(jraw);
+    CHECK(nebel_image_apply_orientation(&src, 1));
+    CHECK(!nebel_image_apply_orientation(NULL, 6));
+
+    /* 2. Linear Gradient brush & Soft Depth brush */
+    uint8_t gmask[32 * 24];
+    uint8_t gback[32 * 24];
+    memset(gmask, 0, sizeof(gmask));
+    memset(gback, 0, sizeof(gback));
+    nebel_brush_linear_gradient(gmask, gback, 32, 24, 0.5f, 0.5f, 0.5f, 0.5f, 1.0f, false); /* degenerate */
+    nebel_brush_linear_gradient(gmask, gback, 32, 24, 0.1f, 0.5f, 0.9f, 0.5f, 0.9f, false);
+    CHECK(gmask[12 * 32 + 2] > gmask[12 * 32 + 30]);
+    memcpy(gback, gmask, sizeof(gmask));
+    nebel_brush_linear_gradient(gmask, gback, 32, 24, 0.1f, 0.5f, 0.9f, 0.5f, 1.0f, true);
+    CHECK(gmask[12 * 32 + 2] == 0);
+
+    float dmap[32 * 24];
+    for (int i = 0; i < 32 * 24; i++) dmap[i] = 0.5f;
+    nebel_depth_paint_brush_soft(dmap, 32, 24, 0.5f, 0.5f, 0.55f, 0.5f, 0.25f, 0.6f, 0.7f, true);
+    CHECK(dmap[12 * 32 + 16] < 0.45f);
+    nebel_depth_paint_brush_soft(dmap, 32, 24, 0.5f, 0.5f, 0.55f, 0.5f, 0.25f, 0.6f, 0.2f, false);
+    CHECK(dmap[12 * 32 + 16] > 0.35f);
+
+    /* 3. UI state v3.1: set_frame_extra, clip scissor, card, wrapped_label, line, disabled button, dblclick slider */
+    NebelUiState ui;
+    nebel_ui_init(&ui);
+    nebel_ui_begin_frame(&ui, 800, 600, 50, 50, false, false, false);
+    nebel_ui_set_frame_extra(&ui, -1.0f, 1000u);
+    nebel_ui_card(&ui, 10, 10, 200, 120);
+    CHECK(nebel_ui_wrapped_label(&ui, 20, 20, 120, 16, "A long photographer tooltip line that wraps across lines", 1, 1, 1, 1) >= 2);
+    nebel_ui_line(&ui, 10, 10, 100, 50, 2.0f, 1, 1, 1, 1);
+    CHECK(!nebel_ui_button_ex(&ui, 50, 20, 20, 80, 30, "Off", false, true, -1));
+    nebel_ui_push_clip(&ui, 200, 200, 100, 100);
+    /* Mouse at (50,50) is outside clip rect -> widget hit-test must return false */
+    CHECK(!nebel_ui_button_ex(&ui, 51, 20, 20, 80, 30, "Clipped", false, false, -1));
+    CHECK(!ui.last_hovered);
+    /* Leave clip active to verify nebel_ui_end_frame auto-pops clip safely */
+    nebel_ui_end_frame(&ui);
+    CHECK(!ui.clip_active);
+
+    /* Slider double-click reset & release detection */
+    float sval = 0.85f;
+    nebel_ui_begin_frame(&ui, 800, 600, 90, 50, true, true, false);
+    nebel_ui_set_frame_extra(&ui, 0.0f, 2000u);
+    nebel_ui_slider_ex(&ui, 60, 20, 40, 160, 28, "Density", &sval, 0.0f, 4.0f, 1.55f, true, "1.55");
+    nebel_ui_end_frame(&ui);
+
+    nebel_ui_begin_frame(&ui, 800, 600, 90, 50, false, false, true);
+    nebel_ui_set_frame_extra(&ui, 0.0f, 2050u);
+    nebel_ui_slider_ex(&ui, 60, 20, 40, 160, 28, "Density", &sval, 0.0f, 4.0f, 1.55f, true, "1.55");
+    CHECK(ui.last_released);
+    nebel_ui_end_frame(&ui);
+
+    nebel_ui_begin_frame(&ui, 800, 600, 90, 50, true, true, false);
+    nebel_ui_set_frame_extra(&ui, 0.0f, 2200u);
+    CHECK(nebel_ui_slider_ex(&ui, 60, 20, 40, 160, 28, "Density", &sval, 0.0f, 4.0f, 1.55f, true, "1.55"));
+    CHECK_NEAR(sval, 1.55f, 1e-4f);
+    CHECK(ui.last_released);
+    nebel_ui_end_frame(&ui);
+
+    /* 4. AppState v3.1 + .nebel Project Save/Load + Prefs + Fog-Only RGBA + Lua Bridge */
+    NebelAppState app;
+    nebel_app_init(&app, NEBEL_SOURCE_DIR);
+    snprintf(app.pref_dir, sizeof(app.pref_dir), "/tmp");
+    nebel_app_set_source_name(&app, "/photos/2026/birch_morning.tiff");
+    CHECK(strcmp(app.source_stem, "birch_morning") == 0);
+    nebel_app_set_source_name(&app, "C:\\Camera\\stag.PNG");
+    CHECK(strcmp(app.source_stem, "stag") == 0);
+    CHECK(nebel_app_load_image(&app, &src));
+
+    /* Fill, duplicate, clear protect, zoom_at, zoom_100, status_key, toast */
+    CHECK(!nebel_app_has_any_mask(&app));
+    CHECK(nebel_app_fill_layer_mask(&app, 0));
+    CHECK(nebel_app_has_any_mask(&app));
+    CHECK(nebel_app_duplicate_layer(&app, 0) == 1);
+    CHECK(app.layer_count == 2);
+
+    /* Alt-erase on Fog, Protect, Gradient + Eyedropper + Depth Reset + Depth Undo */
+    app.active_tool = NEBEL_TOOL_PROTECT;
+    nebel_app_stroke_begin_ex(&app, 0.5f, 0.5f, false);
+    nebel_app_stroke_end(&app);
+    CHECK(app.protect_mask[(app.work_img.height / 2) * app.work_img.width + (app.work_img.width / 2)] > 0);
+    nebel_app_stroke_begin_ex(&app, 0.5f, 0.5f, true); /* Alt-erase Protect! */
+    nebel_app_stroke_end(&app);
+    CHECK(nebel_app_clear_protect(&app));
+
+    app.active_tool = NEBEL_TOOL_FOG;
+    nebel_app_stroke_begin_ex(&app, 0.5f, 0.5f, true); /* Alt-erase Fog! */
+    nebel_app_stroke_move(&app, 0.6f, 0.5f);
+    nebel_app_stroke_end(&app);
+
+    app.active_tool = NEBEL_TOOL_GRADIENT;
+    nebel_app_stroke_begin_ex(&app, 0.1f, 0.5f, false);
+    nebel_app_stroke_move(&app, 0.8f, 0.5f);
+    nebel_app_stroke_end(&app);
+    nebel_app_stroke_begin_ex(&app, 0.1f, 0.5f, true);
+    nebel_app_stroke_move(&app, 0.4f, 0.5f);
+    nebel_app_stroke_end(&app);
+
+    app.active_tool = NEBEL_TOOL_EYEDROPPER;
+    nebel_app_stroke_begin_ex(&app, 0.2f, 0.2f, false);
+    nebel_app_stroke_end(&app);
+
+    /* Depth brush + depth undo + reset_depth */
+    float d_orig_val = nebel_app_depth_at(&app, 0.5f, 0.5f);
+    app.active_tool = NEBEL_TOOL_DEPTH_NEAR;
+    nebel_app_stroke_begin_ex(&app, 0.5f, 0.5f, false);
+    nebel_app_stroke_end(&app);
+    float d_edited = nebel_app_depth_at(&app, 0.5f, 0.5f);
+    CHECK(d_edited <= d_orig_val);
+    CHECK(nebel_app_undo(&app));
+    CHECK_NEAR(nebel_app_depth_at(&app, 0.5f, 0.5f), d_orig_val, 0.02f);
+    CHECK(nebel_app_redo(&app));
+    CHECK(nebel_app_reset_depth(&app));
+    CHECK_NEAR(nebel_app_depth_at(&app, 0.5f, 0.5f), d_orig_val, 0.02f);
+
+    /* Zoom to cursor + 100% zoom */
+    nebel_app_zoom_at(&app, 1280, 760, 500, 380, 1.5f);
+    CHECK(app.zoom > 1.4f);
+    nebel_app_zoom_100(&app, 1280, 760);
+
+    /* Live Preview OFF vs ON param dirty behavior */
+    app.render_phase = NEBEL_PHASE_DONE;
+    app.live_preview = false;
+    CHECK(nebel_app_set_layer_param(&app, 0, "depth_feather", 0.14f));
+    CHECK(app.render_phase == NEBEL_PHASE_MARK);
+    app.live_preview = true;
+    CHECK(nebel_app_set_layer_param(&app, 0, "opacity", 0.85f));
+    CHECK(app.live_draft_active && app.render_phase == NEBEL_PHASE_FLUID);
+
+    /* Fog-Only straight-alpha RGBA render & PNG16 export */
+    NebelImage fog_only = {0};
+    CHECK(nebel_app_render_fog_only(&app, &fog_only));
+    CHECK(fog_only.width == src.width && fog_only.height == src.height);
+    nebel_image_free(&fog_only);
+    CHECK(nebel_app_export_fog_png16(&app, "/tmp/nebel_v31_fog_only16.png"));
+
+    /* .nebel Project Save/Load + Resample to different size + Corrupted rejection */
+    CHECK(nebel_project_save_file(&app, "/tmp/nebel_v31_test.nebel"));
+    uint8_t *pbytes = NULL;
+    size_t plen = 0;
+    CHECK(nebel_project_encode_mem(&app, &pbytes, &plen));
+    CHECK(plen > 32u && memcmp(pbytes, "NBEL", 4) == 0);
+
+    NebelAppState app2;
+    nebel_app_init(&app2, NEBEL_SOURCE_DIR);
+    NebelImage diff_sz = make_synthetic_scene(32, 20);
+    CHECK(nebel_app_load_image(&app2, &diff_sz));
+    CHECK(nebel_project_load_file(&app2, "/tmp/nebel_v31_test.nebel"));
+    CHECK(app2.layer_count == 2);
+    CHECK_NEAR(app2.layers[0].params.depth_feather, 0.14f, 0.01f);
+    CHECK_NEAR(app2.layers[0].params.opacity, 0.85f, 0.01f);
+
+    /* Reject invalid magic / truncated project payloads */
+    pbytes[0] = 'X';
+    CHECK(!nebel_project_decode_mem(&app2, pbytes, plen));
+    CHECK(!nebel_project_decode_mem(&app2, pbytes, 8u));
+    CHECK(!nebel_project_load_file(&app2, "/nonexistent/missing.nebel"));
+    free(pbytes);
+    nebel_image_free(&diff_sz);
+    nebel_app_free(&app2);
+
+    /* User Preferences serialize / apply / file round-trip */
+    app.tutorial_dismissed = true;
+    app.live_preview = true;
+    app.muted = true;
+    nebel_app_set_lang(&app, "de");
+    nebel_app_set_quality(&app, NEBEL_QUALITY_ULTRA);
+    CHECK(nebel_prefs_save_file(&app, "/tmp/nebel_v31_prefs.cfg"));
+    NebelAppState app3;
+    nebel_app_init(&app3, NEBEL_SOURCE_DIR);
+    CHECK(nebel_prefs_load_file(&app3, "/tmp/nebel_v31_prefs.cfg"));
+    CHECK(strcmp(app3.lang, "de") == 0 && app3.quality == NEBEL_QUALITY_ULTRA);
+    CHECK(app3.tutorial_dismissed && app3.live_preview && app3.muted);
+    CHECK(nebel_prefs_apply_text(&app3, "lang=pl\nquality=fast\ntutorial_dismissed=0\nlive_preview=0\nmuted=0\n"));
+    CHECK(strcmp(app3.lang, "pl") == 0 && app3.quality == NEBEL_QUALITY_FAST && !app3.tutorial_dismissed);
+    CHECK(nebel_prefs_apply_text(&app3, "quality=studio\n"));
+    CHECK(app3.quality == NEBEL_QUALITY_STUDIO);
+    CHECK(!nebel_prefs_load_file(&app3, "/nonexistent/prefs.cfg"));
+    nebel_app_free(&app3);
+
+    /* Lua bridge v3.1 full API + UI cards/popovers/tabs/custom-presets coverage */
+    NebelLuaBridge lua;
+    CHECK(nebel_lua_init(&lua, &app));
+    CHECK(nebel_lua_reload(&lua));
+    const char *v31_lua =
+        "assert(nebel.layers.fill(1))\n"
+        "local d2 = nebel.layers.duplicate(1); assert(d2 >= 2)\n"
+        "assert(nebel.layers.remove(d2))\n"
+        "assert(nebel.brush.set_tool('gradient') and nebel.brush.get_tool() == 'gradient')\n"
+        "assert(nebel.brush.set_tool('eyedropper') and nebel.brush.get_tool() == 'eyedropper')\n"
+        "assert(nebel.brush.set_tool('eraser') and nebel.brush.get_tool() == 'eraser')\n"
+        "assert(nebel.brush.set_tool('sun') and nebel.brush.get_tool() == 'sun')\n"
+        "assert(nebel.brush.clear_protect())\n"
+        "local ga = nebel.brush.gradient_line(); assert(type(ga) == 'boolean')\n"
+        "assert(type(nebel.brush.hud_active()) == 'boolean')\n"
+        "nebel.view.zoom_100()\n"
+        "nebel.view.set_show_before(true); assert(nebel.view.show_before())\n"
+        "nebel.view.set_show_before(false); assert(not nebel.view.show_before())\n"
+        "assert(nebel.view.reset_depth())\n"
+        "assert(nebel.view.depth_at(0.5, 0.5) >= 0)\n"
+        "nebel.view.set_toast('Hello toast', 2000); assert(nebel.view.toast() == 'Hello toast')\n"
+        "assert(type(nebel.view.status_key()) == 'string')\n"
+        "nebel.render.set_live_preview(true); assert(nebel.render.live_preview())\n"
+        "nebel.render.set_live_preview(false); assert(not nebel.render.live_preview())\n"
+        "local eb, ep = nebel.render.export_busy(); assert(not eb and ep >= 0)\n"
+        "assert(type(nebel.platform.is_macos()) == 'boolean')\n"
+        "nebel.platform.set_tutorial_dismissed(true); assert(nebel.platform.tutorial_dismissed())\n"
+        "nebel.io.export_fog_png16(); nebel.io.save_project(); nebel.io.open_project()\n"
+        "assert(nebel.io.write_pref_text('test_pref.txt', 'hello=1'))\n"
+        "assert(nebel.io.read_pref_text('test_pref.txt') == 'hello=1')\n"
+        "assert(not nebel.io.write_pref_text('../escape.txt', 'x'))\n"
+        "assert(nebel.io.read_pref_text('../escape.txt') == nil)\n"
+        "local pr = require('presets')\n"
+        "local cname = pr.save_current(); assert(cname ~= nil)\n"
+        "pr.load_custom(); assert(#pr.custom_order >= 1)\n"
+        "assert(pr.apply(cname)); assert(pr.delete_custom(cname))\n"
+        "local ui = require('ui')\n"
+        "ui.file_menu_open = true; ui.export_menu_open = true\n"
+        "ui.sec_open.detail = true\n"
+        "local tut = require('tutorial')\n"
+        "tut.open = true; tut.tab = 'keys'\n"
+        "assert(type(nebel.ui.wheel_y()) == 'number')\n"
+        "nebel.ui.tooltip('Tooltip coverage')\n";
+    CHECK(nebel_lua_eval(&lua, v31_lua));
+
+    /* Draw Desktop UI with popovers, Detail expanded, Depth + Split + Before + Shortcuts tab */
+    app.show_depth = true;
+    app.split_enabled = true;
+    app.show_before = true;
+    app.render_phase = NEBEL_PHASE_DEPTH;
+    nebel_ui_begin_frame(&app.ui, 1280, 760, 1100, 300, false, false, false);
+    nebel_ui_set_frame_extra(&app.ui, -1.0f, 3000u);
+    CHECK(nebel_lua_on_ui(&lua, 1280, 760));
+    nebel_ui_end_frame(&app.ui);
+    CHECK(app.ui.cmd_count > 40);
+
+    app.render_phase = NEBEL_PHASE_DONE;
+    app.show_before = false;
+    /* Exercise new keyboard shortcuts: G, I, +, -, Shift++, Shift+-, 1, Ctrl+O/S/E, ESC popover */
+    CHECK(nebel_lua_on_key(&lua, "G", false, false));
+    CHECK(nebel_lua_on_key(&lua, "I", false, false));
+    CHECK(nebel_lua_on_key(&lua, "+", false, false));
+    CHECK(nebel_lua_on_key(&lua, "-", false, false));
+    CHECK(nebel_lua_on_key(&lua, "+", false, true));
+    CHECK(nebel_lua_on_key(&lua, "-", false, true));
+    CHECK(nebel_lua_on_key(&lua, "1", false, false));
+    CHECK(nebel_lua_on_key(&lua, "O", true, false));
+    CHECK(nebel_lua_on_key(&lua, "S", true, false));
+    CHECK(nebel_lua_on_key(&lua, "E", true, false));
+    CHECK(nebel_lua_on_key(&lua, "ESC", false, false));
+
+    /* Empty-mask guardrail on ENTER shows toast instead of starting blank render */
+    CHECK(nebel_app_clear_layer_mask(&app, 0));
+    CHECK(nebel_app_clear_layer_mask(&app, 1));
+    CHECK(nebel_lua_on_key(&lua, "ENTER", false, false));
+    CHECK(app.toast_msg[0] != '\0');
+
+    /* Draw Mobile UI across all 4 tabs (tools, fog, presets, layers) + tutorial guide */
+    nebel_touch_update_viewport(&app.touch, 390, 844);
+    const char *mtabs[4] = { "tools", "fog", "presets", "layers" };
+    for (int ti = 0; ti < 4; ti++) {
+        char cmd[128];
+        snprintf(cmd, sizeof(cmd), "require('ui').mobile_tab='%s'; require('tutorial').tab='guide'", mtabs[ti]);
+        CHECK(nebel_lua_eval(&lua, cmd));
+        nebel_ui_begin_frame(&app.ui, 390, 844, 200, 400, false, false, false);
+        CHECK(nebel_lua_on_ui(&lua, 390, 844));
+        nebel_ui_end_frame(&app.ui);
+    }
+
+    nebel_lua_free(&lua);
+    nebel_app_free(&app);
+    nebel_image_free(&src);
+
+    /* Clean up temporary test artifacts */
+    remove("/tmp/nebel_v31_16.png");
+    remove("/tmp/nebel_v31_16.tiff");
+    remove("/tmp/nebel_v31_exif.jpg");
+    remove("/tmp/nebel_v31_fog_only16.png");
+    remove("/tmp/nebel_v31_test.nebel");
+    remove("/tmp/nebel_v31_prefs.cfg");
+    remove("/tmp/test_pref.txt");
+    remove("/tmp/user_presets.txt");
+}
+
 int main(void) {
     test_image_module();
     test_cv_depth_module();
     test_brush_and_fog_module();
     test_undo_touch_ui_manifest();
     test_app_and_lua_bridge();
+    test_v31_features();
 
     printf("Unit tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

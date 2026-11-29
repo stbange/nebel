@@ -21,7 +21,9 @@ void nebel_image_free(NebelImage *img);
 bool nebel_image_clone(const NebelImage *src, NebelImage *dst);
 
 bool nebel_image_from_rgba8(NebelImage *img, const uint8_t *rgba8, int width, int height);
+bool nebel_image_from_rgba16(NebelImage *img, const uint16_t *rgba16, int width, int height);
 void nebel_image_to_rgba8(const NebelImage *img, uint8_t *out_rgba8);
+bool nebel_image_apply_orientation(NebelImage *img, int orientation);
 
 bool nebel_image_load_file(NebelImage *img, const char *path);
 bool nebel_image_load_raw(NebelImage *img, const char *path);
@@ -34,6 +36,9 @@ bool nebel_image_encode_png_mem(const NebelImage *img, uint8_t **out_buf, size_t
 bool nebel_image_encode_jpg_mem(const NebelImage *img, int quality, uint8_t **out_buf, size_t *out_len);
 bool nebel_image_encode_png16_mem(const NebelImage *img, uint8_t **out_buf, size_t *out_len);
 bool nebel_image_encode_tiff16_mem(const NebelImage *img, uint8_t **out_buf, size_t *out_len);
+
+bool nebel_zlib_compress(const uint8_t *src, size_t src_len, uint8_t **out_buf, size_t *out_len);
+bool nebel_zlib_decompress(const uint8_t *src, size_t src_len, uint8_t **out_buf, size_t *out_len);
 
 bool nebel_image_downsample(const NebelImage *src, NebelImage *dst, int max_dim);
 float nebel_image_estimate_noise(const NebelImage *img);

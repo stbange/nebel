@@ -25,6 +25,8 @@ void nebel_fog_params_default(NebelFogParams *p) {
     p->horizon_y = 0.45f;
     p->depth_min = 0.12f;
     p->depth_max = 1.0f;
+    p->depth_feather = 0.09f;
+    p->opacity = 1.0f;
     p->airlight[0] = 0.74f;
     p->airlight[1] = 0.80f;
     p->airlight[2] = 0.88f;
@@ -55,6 +57,8 @@ void nebel_fog_params_clamp(NebelFogParams *p) {
     p->depth_min = clampf(p->depth_min, 0.0f, 1.0f);
     p->depth_max = clampf(p->depth_max, 0.0f, 1.0f);
     if (p->depth_max < p->depth_min) p->depth_max = p->depth_min;
+    p->depth_feather = clampf(p->depth_feather, 0.02f, 0.35f);
+    p->opacity = clampf(p->opacity, 0.0f, 1.0f);
     for (int i = 0; i < 3; i++) {
         p->airlight[i] = clampf(p->airlight[i], 0.0f, 1.0f);
     }
@@ -647,7 +651,7 @@ bool nebel_fog_render_cpu_ex(const NebelImage *src,
 
         NebelFogParams p = layer->params;
         nebel_fog_params_clamp(&p);
-        if (p.density <= 1e-5f) continue;
+        if (p.density <= 1e-5f || p.opacity <= 1e-4f) continue;
 
         if (p.bloom_amount > max_bloom) max_bloom = p.bloom_amount;
         if (p.grain_match > max_grain) max_grain = p.grain_match;
@@ -718,6 +722,7 @@ bool nebel_fog_render_cpu_ex(const NebelImage *src,
         static const float near_col[3] = { 1.06f, 1.03f, 1.00f };
         static const float far_col[3]  = { 0.90f, 0.96f, 1.04f };
         static const float warm_c[3]   = { 1.18f, 1.03f, 0.80f };
+        float df = p.depth_feather > 0.02f ? p.depth_feather : 0.02f;
 
         for (int y = 0; y < h; y++) {
             float v = h > 1 ? (float)y / (float)(h - 1) : 0.0f;
@@ -729,7 +734,7 @@ bool nebel_fog_render_cpu_ex(const NebelImage *src,
                 if (m <= 1e-4f) continue;
 
                 float d = depth_map ? sample_f32_bilinear(depth_map, depth_w, depth_h, u, v) : 0.65f;
-                float d_enter = smoothstepf(p.depth_min - 0.03f, p.depth_min + 0.06f, d);
+                float d_enter = smoothstepf(p.depth_min - df * 0.33f, p.depth_min + df * 0.67f, d);
                 if (d_enter <= 1e-4f) continue;
                 float d_exit = (p.depth_max < 0.985f)
                     ? (1.0f - smoothstepf(p.depth_max - 0.08f, p.depth_max + 0.04f, d))
@@ -843,7 +848,7 @@ bool nebel_fog_render_cpu_ex(const NebelImage *src,
                     T *= (1.0f - step_op);
                 }
 
-                float opacity = 1.0f - T;
+                float opacity = (1.0f - T) * p.opacity;
                 fog_accum[idx] = clampf(fog_accum[idx] + opacity * (1.0f - fog_accum[idx]), 0.0f, 1.0f);
 
                 /* Intrinsic shadow softening (de-lighting harsh sun shadows inside thick fog) */
@@ -859,7 +864,8 @@ bool nebel_fog_render_cpu_ex(const NebelImage *src,
                 }
 
                 for (int c = 0; c < 3; c++) {
-                    px[c] = clampf(base_rgb[c] * T + accum_L[c], 0.0f, 1.5f);
+                    float full_c = clampf(base_rgb[c] * T + accum_L[c], 0.0f, 1.5f);
+                    px[c] = clampf(px[c] * (1.0f - p.opacity) + full_c * p.opacity, 0.0f, 1.5f);
                 }
             }
         }
@@ -960,6 +966,7 @@ bool nebel_fog_render_cpu_ex(const NebelImage *src,
 
     /* Sensor grain matching over fogged pixels */
     float sigma = sensor_noise * max_grain;
+    bool fog_only = (quality && quality->fog_only);
     for (size_t i = 0; i < n; i++) {
         float *px = &out->rgba[i * 4u];
         if (sigma > 1e-5f && fog_accum[i] > 1e-3f) {
@@ -974,6 +981,19 @@ bool nebel_fog_render_cpu_ex(const NebelImage *src,
             px[1] = clampf(px[1], 0.0f, 1.0f);
             px[2] = clampf(px[2], 0.0f, 1.0f);
         }
+        if (fog_only) {
+            float a = clampf(fog_accum[i], 0.0f, 1.0f);
+            if (a <= 1e-4f) {
+                px[0] = 0.0f; px[1] = 0.0f; px[2] = 0.0f; px[3] = 0.0f;
+            } else {
+                const float *orig = &src->rgba[i * 4u];
+                for (int c = 0; c < 3; c++) {
+                    float premult = px[c] - orig[c] * (1.0f - a);
+                    px[c] = clampf(premult / a, 0.0f, 1.0f);
+                }
+                px[3] = a;
+            }
+        }
     }
 
     free(luma);
@@ -985,7 +1005,7 @@ bool nebel_fog_render_cpu(const NebelImage *src,
                           const uint8_t *protect_mask, int protect_w, int protect_h,
                           const NebelFogLayer *layers, int layer_count,
                           float sensor_noise, NebelImage *out) {
-    NebelRenderQuality q = { 12, 8, 10, NULL };
+    NebelRenderQuality q = { 12, 8, 10, NULL, false };
     return nebel_fog_render_cpu_ex(src, depth_map, depth_w, depth_h,
                                    protect_mask, protect_w, protect_h,
                                    layers, layer_count, sensor_noise, &q, out);

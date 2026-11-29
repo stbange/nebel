@@ -529,10 +529,11 @@ bool nebel_depth_fuse_tiles(const float *global_depth, int gw, int gh,
     return true;
 }
 
-void nebel_depth_paint_brush(float *depth, int w, int h,
-                             float u0, float v0, float u1, float v1,
-                             float radius, float strength, bool nearer) {
+void nebel_depth_paint_brush_soft(float *depth, int w, int h,
+                                  float u0, float v0, float u1, float v1,
+                                  float radius, float strength, float softness, bool nearer) {
     if (!depth || w <= 0 || h <= 0 || radius <= 0.0f || strength <= 0.0f) return;
+    softness = clamp01(softness);
     float min_dim = (float)(w < h ? w : h);
     float r_px = radius * min_dim;
     if (r_px < 2.0f) r_px = 2.0f;
@@ -549,6 +550,9 @@ void nebel_depth_paint_brush(float *depth, int w, int h,
     int steps = (int)ceilf(dist / spacing);
     if (steps < 1) steps = 1;
 
+    float inner = 1.0f - softness;
+    float denom = softness;
+    float exp_k = 1.0f + softness * 1.15f;
     float delta = (nearer ? -0.06f : 0.06f) * clamp01(strength);
     for (int s = 0; s <= steps; s++) {
         float t = steps > 0 ? (float)s / (float)steps : 0.0f;
@@ -565,11 +569,22 @@ void nebel_depth_paint_brush(float *depth, int w, int h,
                 float px = ((float)x - cx) * inv_r;
                 float r2 = px * px + py * py;
                 if (r2 >= 1.0f) continue;
-                float k = 1.0f - sqrtf(r2);
-                float falloff = k * k * (3.0f - 2.0f * k);
+                float nr = sqrtf(r2);
+                float falloff = 1.0f;
+                if (nr > inner && denom > 1e-4f) {
+                    float ft = clamp01((nr - inner) / denom);
+                    float sm = 1.0f - (ft * ft * (3.0f - 2.0f * ft));
+                    falloff = powf(sm, exp_k);
+                }
                 size_t idx = (size_t)y * (size_t)w + (size_t)x;
                 depth[idx] = clamp01(depth[idx] + delta * falloff);
             }
         }
     }
+}
+
+void nebel_depth_paint_brush(float *depth, int w, int h,
+                             float u0, float v0, float u1, float v1,
+                             float radius, float strength, bool nearer) {
+    nebel_depth_paint_brush_soft(depth, w, h, u0, v0, u1, v1, radius, strength, 1.0f, nearer);
 }

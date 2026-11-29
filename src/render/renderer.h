@@ -56,5 +56,6 @@ void nebel_renderer_draw(NebelRenderer *r, NebelAppState *app,
 
 /* Desktop GPU-accelerated tiled full-resolution fog pass (falls back to CPU if unavailable). */
 bool nebel_renderer_render_full(NebelRenderer *r, NebelAppState *app, NebelImage *out);
+bool nebel_renderer_render_fog_only(NebelRenderer *r, NebelAppState *app, NebelImage *out);
 
 #endif /* NEBEL_RENDER_RENDERER_H */

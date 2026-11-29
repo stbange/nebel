@@ -36,4 +36,8 @@ void nebel_depth_paint_brush(float *depth, int w, int h,
                              float u0, float v0, float u1, float v1,
                              float radius, float strength, bool nearer);
 
+void nebel_depth_paint_brush_soft(float *depth, int w, int h,
+                                  float u0, float v0, float u1, float v1,
+                                  float radius, float strength, float softness, bool nearer);
+
 #endif /* NEBEL_CORE_CV_DEPTH_H */

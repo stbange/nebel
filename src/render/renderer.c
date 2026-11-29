@@ -555,6 +555,8 @@ static GLuint run_fog_layers_sample(NebelRenderer *r, const NebelAppState *app,
         glUniform1f(glGetUniformLocation(r->prog_fog, "u_horizon_y"), p->horizon_y);
         glUniform1f(glGetUniformLocation(r->prog_fog, "u_depth_min"), p->depth_min);
         glUniform1f(glGetUniformLocation(r->prog_fog, "u_depth_max"), p->depth_max);
+        glUniform1f(glGetUniformLocation(r->prog_fog, "u_depth_feather"), p->depth_feather);
+        glUniform1f(glGetUniformLocation(r->prog_fog, "u_layer_opacity"), p->opacity);
         glUniform3f(glGetUniformLocation(r->prog_fog, "u_airlight"),
                     p->airlight[0], p->airlight[1], p->airlight[2]);
         glUniform2f(glGetUniformLocation(r->prog_fog, "u_sun_pos"), p->sun_x, p->sun_y);
@@ -577,15 +579,50 @@ static GLuint run_fog_layers_sample(NebelRenderer *r, const NebelAppState *app,
     return cur_tex;
 }
 
-static void draw_ui_commands(NebelRenderer *r, const NebelUiState *ui, int vw, int vh) {
+static void draw_line_quad(GLuint prog, float x0, float y0, float x1, float y1,
+                           float thickness, float vw, float vh) {
+    float pad = thickness + 3.0f;
+    float bx = (x0 < x1 ? x0 : x1) - pad;
+    float by = (y0 < y1 ? y0 : y1) - pad;
+    float bx1 = (x0 > x1 ? x0 : x1) + pad;
+    float by1 = (y0 > y1 ? y0 : y1) + pad;
+    float bw = bx1 - bx;
+    float bh = by1 - by;
+    glUniform1i(glGetUniformLocation(prog, "u_mode"), 4);
+    glUniform2f(glGetUniformLocation(prog, "u_rect_size"), bw, bh);
+    glUniform1f(glGetUniformLocation(prog, "u_radius"), thickness);
+    glUniform4f(glGetUniformLocation(prog, "u_line"), x0 - bx, y0 - by, x1 - bx, y1 - by);
+    draw_quad(prog, bx, by, bw, bh, vw, vh, 0, 0, 1, 1);
+}
+
+static void draw_ui_commands(NebelRenderer *r, const NebelUiState *ui,
+                             int vw, int vh, int fb_w, int fb_h) {
     glUseProgram(r->prog_ui);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glActiveTexture(GL_TEXTURE0);
     glUniform1i(glGetUniformLocation(r->prog_ui, "u_tex"), 0);
+    float sx_scale = vw > 0 ? (float)fb_w / (float)vw : 1.0f;
+    float sy_scale = vh > 0 ? (float)fb_h / (float)vh : 1.0f;
 
     for (int i = 0; i < ui->cmd_count; i++) {
         const NebelUiDrawCmd *c = &ui->cmds[i];
+        if (c->type == NEBEL_UI_CMD_CLIP_PUSH) {
+            int sx = (int)(c->x * sx_scale);
+            int sw = (int)(c->w * sx_scale);
+            int sh = (int)(c->h * sy_scale);
+            int sy = fb_h - (int)((c->y + c->h) * sy_scale);
+            if (sw < 0) sw = 0;
+            if (sh < 0) sh = 0;
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(sx, sy, sw, sh);
+            continue;
+        }
+        if (c->type == NEBEL_UI_CMD_CLIP_POP) {
+            glDisable(GL_SCISSOR_TEST);
+            continue;
+        }
+
         glUniform4f(glGetUniformLocation(r->prog_ui, "u_color"),
                     c->color[0], c->color[1], c->color[2], c->color[3]);
 
@@ -594,6 +631,8 @@ static void draw_ui_commands(NebelRenderer *r, const NebelUiState *ui, int vw, i
             glUniform2f(glGetUniformLocation(r->prog_ui, "u_rect_size"), c->w, c->h);
             glUniform1f(glGetUniformLocation(r->prog_ui, "u_radius"), c->radius);
             draw_quad(r->prog_ui, c->x, c->y, c->w, c->h, (float)vw, (float)vh, 0, 0, 1, 1);
+        } else if (c->type == NEBEL_UI_CMD_LINE) {
+            draw_line_quad(r->prog_ui, c->x, c->y, c->w, c->h, c->radius, (float)vw, (float)vh);
         } else if (c->type == NEBEL_UI_CMD_RING) {
             float d = c->radius * 2.0f + 4.0f;
             glUniform1i(glGetUniformLocation(r->prog_ui, "u_mode"), 3);
@@ -619,6 +658,8 @@ static void draw_ui_commands(NebelRenderer *r, const NebelUiState *ui, int vw, i
                 if (cp < NEBEL_FONT_FIRST_CP || cp >= NEBEL_FONT_FIRST_CP + NEBEL_FONT_GLYPH_COUNT) {
                     if (cp == 0x2013u || cp == 0x2014u) cp = '-';
                     else if (cp == 0x2022u || cp == 0x00B7u) cp = '*';
+                    else if (cp == 0x25BEu || cp == 0x25BCu) cp = 'v';
+                    else if (cp == 0x25B8u || cp == 0x25BAu) cp = '>';
                     else continue;
                 }
                 const NebelGlyph *g = &r->font.glyphs[cp - NEBEL_FONT_FIRST_CP];
@@ -632,6 +673,7 @@ static void draw_ui_commands(NebelRenderer *r, const NebelUiState *ui, int vw, i
             }
         }
     }
+    glDisable(GL_SCISSOR_TEST);
     glDisable(GL_BLEND);
 }
 
@@ -652,6 +694,12 @@ void nebel_renderer_draw(NebelRenderer *r, NebelAppState *app,
 
         int budget_samples = 16, budget_slices = 12, budget_shadows = 8, budget_fluid = 10;
         nebel_app_get_render_budget(app, &budget_samples, &budget_slices, &budget_shadows, &budget_fluid, NULL);
+        if (app->live_draft_active) {
+            budget_samples = 1;
+            if (budget_slices > 10) budget_slices = 10;
+            if (budget_shadows > 6) budget_shadows = 6;
+            if (budget_fluid > 6) budget_fluid = 6;
+        }
 
         /* Stage 2: Fluid Advection */
         if (app->render_phase == NEBEL_PHASE_FLUID) {
@@ -694,11 +742,18 @@ void nebel_renderer_draw(NebelRenderer *r, NebelAppState *app,
             app->render_progress = 0.45f + 0.55f * frac;
 
             if (app->render_samples_done >= app->render_samples_total) {
-                app->render_phase = NEBEL_PHASE_DONE;
-                app->render_dirty = false;
-                app->render_progress = 1.0f;
-                app->show_mask_overlay = false;
-                nebel_app_queue_audio(app, "assets/sounds/ui_click.wav", 0.35f);
+                if (app->live_draft_active) {
+                    app->live_draft_active = false;
+                    app->render_phase = NEBEL_PHASE_MARK;
+                    app->render_dirty = true;
+                    app->render_progress = 0.0f;
+                } else {
+                    app->render_phase = NEBEL_PHASE_DONE;
+                    app->render_dirty = false;
+                    app->render_progress = 1.0f;
+                    app->show_mask_overlay = false;
+                    nebel_app_queue_audio(app, "assets/sounds/ui_click.wav", 0.35f);
+                }
             }
         }
 
@@ -722,6 +777,7 @@ void nebel_renderer_draw(NebelRenderer *r, NebelAppState *app,
         int active_li = (app->active_layer >= 0 && app->active_layer < app->layer_count) ? app->active_layer : 0;
         float mask_dmin = app->layer_count > 0 ? app->layers[active_li].params.depth_min : 0.35f;
         float mask_dmax = app->layer_count > 0 ? app->layers[active_li].params.depth_max : 1.00f;
+        float mask_dfeath = app->layer_count > 0 ? app->layers[active_li].params.depth_feather : 0.09f;
 
         /* Final composite to default framebuffer */
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -750,11 +806,13 @@ void nebel_renderer_draw(NebelRenderer *r, NebelAppState *app,
         glUniform1f(glGetUniformLocation(r->prog_comp, "u_grain_sigma"), r->has_valid_render ? (app->sensor_noise * max_grain) : 0.0f);
         glUniform1f(glGetUniformLocation(r->prog_comp, "u_split_enabled"), app->split_enabled ? 1.0f : 0.0f);
         glUniform1f(glGetUniformLocation(r->prog_comp, "u_split_pos"), app->split_pos);
+        glUniform1f(glGetUniformLocation(r->prog_comp, "u_show_before"), app->show_before ? 1.0f : 0.0f);
         glUniform1f(glGetUniformLocation(r->prog_comp, "u_show_depth"), app->show_depth ? 1.0f : 0.0f);
         glUniform1f(glGetUniformLocation(r->prog_comp, "u_show_mask"), app->show_mask_overlay ? 1.0f : 0.0f);
         glUniform1f(glGetUniformLocation(r->prog_comp, "u_show_zone"), app->show_paintable_zone ? 1.0f : 0.0f);
         glUniform1f(glGetUniformLocation(r->prog_comp, "u_mask_depth_min"), mask_dmin);
         glUniform1f(glGetUniformLocation(r->prog_comp, "u_mask_depth_max"), mask_dmax);
+        glUniform1f(glGetUniformLocation(r->prog_comp, "u_mask_depth_feather"), mask_dfeath);
         glUniform2f(glGetUniformLocation(r->prog_comp, "u_sun_pos"), rays_sun_x, rays_sun_y);
         glUniform1f(glGetUniformLocation(r->prog_comp, "u_god_rays"), r->has_valid_render ? max_god_rays : 0.0f);
         draw_quad(r->prog_comp, cx, cy, cw, ch, (float)vw, (float)vh, 0, 0, 1, 1);
@@ -765,7 +823,7 @@ void nebel_renderer_draw(NebelRenderer *r, NebelAppState *app,
         glClear(GL_COLOR_BUFFER_BIT);
     }
 
-    draw_ui_commands(r, &app->ui, vw, vh);
+    draw_ui_commands(r, &app->ui, vw, vh, fb_w, fb_h);
     glBindVertexArray(0);
 }
 
@@ -777,23 +835,19 @@ static float clampf_r(float v, float lo, float hi) {
 }
 #endif
 
-bool nebel_renderer_render_full(NebelRenderer *r, NebelAppState *app, NebelImage *out) {
+static bool render_full_internal(NebelRenderer *r, NebelAppState *app, bool fog_only, NebelImage *out) {
 #if defined(__EMSCRIPTEN__)
     (void)r;
-    return nebel_app_render_full(app, out);
+    return fog_only ? nebel_app_render_fog_only(app, out) : nebel_app_render_full(app, out);
 #else
-    /* Desktop GPU tiled full-resolution fog pass (1024x1024 GL_RGBA32F tiles -> 100% GPU speed) */
     if (!r || !r->prog_fog || !r->use_half_float || !app || !app->orig_img.rgba || !out) {
-        return nebel_app_render_full(app, out);
+        return fog_only ? nebel_app_render_fog_only(app, out) : nebel_app_render_full(app, out);
     }
 
     int fw = app->orig_img.width;
     int fh = app->orig_img.height;
     if (fw <= 0 || fh <= 0) return false;
 
-    /* For photos <= work_img size where bloom/godrays/grain are fast on CPU, CPU takes <0.3s;
-       use GPU tiled rendering for larger DSLR photos (> work_img) OR Ultra quality so Desktop GPU
-       handles the heavy multi-slice shadow-ray math at 50x CPU speed! */
     int samples = 16, slices = 16, sh_steps = 12, fluid_steps = 20;
     nebel_app_get_render_budget(app, &samples, &slices, &sh_steps, &fluid_steps, NULL);
 
@@ -813,7 +867,7 @@ bool nebel_renderer_render_full(NebelRenderer *r, NebelAppState *app, NebelImage
         glDeleteTextures(1, &t_orig);
         destroy_fbo_pair(t_fbos, t_texs);
         nebel_image_free(out);
-        return nebel_app_render_full(app, out);
+        return fog_only ? nebel_app_render_fog_only(app, out) : nebel_app_render_full(app, out);
     }
 
     float *tile_in  = (float *)malloc((size_t)TILE * (size_t)TILE * 4u * sizeof(float));
@@ -824,7 +878,7 @@ bool nebel_renderer_render_full(NebelRenderer *r, NebelAppState *app, NebelImage
         glDeleteTextures(1, &t_orig);
         destroy_fbo_pair(t_fbos, t_texs);
         nebel_image_free(out);
-        return nebel_app_render_full(app, out);
+        return fog_only ? nebel_app_render_fog_only(app, out) : nebel_app_render_full(app, out);
     }
 
     glBindVertexArray(r->vao);
@@ -836,7 +890,6 @@ bool nebel_renderer_render_full(NebelRenderer *r, NebelAppState *app, NebelImage
         for (int tx = 0; tx < fw; tx += TILE) {
             int tw = (tx + TILE <= fw) ? TILE : (fw - tx);
 
-            /* Pack tile pixels with alpha=0 */
             for (int y = 0; y < th; y++) {
                 const float *src_row = &app->orig_img.rgba[((size_t)(ty + y) * (size_t)fw + (size_t)tx) * 4u];
                 float *dst_row = &tile_in[(size_t)y * (size_t)tw * 4u];
@@ -892,6 +945,8 @@ bool nebel_renderer_render_full(NebelRenderer *r, NebelAppState *app, NebelImage
                 glUniform1f(glGetUniformLocation(r->prog_fog, "u_horizon_y"), p->horizon_y);
                 glUniform1f(glGetUniformLocation(r->prog_fog, "u_depth_min"), p->depth_min);
                 glUniform1f(glGetUniformLocation(r->prog_fog, "u_depth_max"), p->depth_max);
+                glUniform1f(glGetUniformLocation(r->prog_fog, "u_depth_feather"), p->depth_feather);
+                glUniform1f(glGetUniformLocation(r->prog_fog, "u_layer_opacity"), p->opacity);
                 glUniform3f(glGetUniformLocation(r->prog_fog, "u_airlight"),
                             p->airlight[0], p->airlight[1], p->airlight[2]);
                 glUniform2f(glGetUniformLocation(r->prog_fog, "u_sun_pos"), p->sun_x, p->sun_y);
@@ -913,7 +968,6 @@ bool nebel_renderer_render_full(NebelRenderer *r, NebelAppState *app, NebelImage
             }
 
             if (cur_tex == t_orig) {
-                /* No visible layers: copy orig pixels */
                 for (int y = 0; y < th; y++) {
                     memcpy(&out->rgba[((size_t)(ty + y) * (size_t)fw + (size_t)tx) * 4u],
                            &app->orig_img.rgba[((size_t)(ty + y) * (size_t)fw + (size_t)tx) * 4u],
@@ -946,7 +1000,6 @@ bool nebel_renderer_render_full(NebelRenderer *r, NebelAppState *app, NebelImage
     free(tile_in);
     free(tile_out);
 
-    /* Apply lightweight GPU-matched bloom + god rays + sensor grain over full-res linear result */
     float max_bloom = 0.0f, max_grain = 0.0f, max_god_rays = 0.0f;
     float rays_sun_x = 0.72f, rays_sun_y = 0.22f;
     for (int li = 0; li < app->layer_count; li++) {
@@ -961,7 +1014,6 @@ bool nebel_renderer_render_full(NebelRenderer *r, NebelAppState *app, NebelImage
         }
     }
 
-    /* Read half-res GPU bloom texture once for exact screen-matched depth-weighted optical PSF */
     int bw = r->fbo_w / 2 > 1 ? r->fbo_w / 2 : 1;
     int bh = r->fbo_h / 2 > 1 ? r->fbo_h / 2 : 1;
     float *bloom_px = NULL;
@@ -1043,7 +1095,19 @@ bool nebel_renderer_render_full(NebelRenderer *r, NebelAppState *app, NebelImage
             px[0] = clampf_r(px[0], 0.0f, 1.0f);
             px[1] = clampf_r(px[1], 0.0f, 1.0f);
             px[2] = clampf_r(px[2], 0.0f, 1.0f);
-            px[3] = 1.0f;
+            if (fog_only) {
+                if (fa <= 1e-4f) {
+                    px[0] = 0.0f; px[1] = 0.0f; px[2] = 0.0f; px[3] = 0.0f;
+                } else {
+                    const float *orig = &app->orig_img.rgba[idx * 4u];
+                    for (int c = 0; c < 3; c++) {
+                        px[c] = clampf_r((px[c] - orig[c] * (1.0f - fa)) / fa, 0.0f, 1.0f);
+                    }
+                    px[3] = fa;
+                }
+            } else {
+                px[3] = 1.0f;
+            }
         }
     }
 
@@ -1051,4 +1115,12 @@ bool nebel_renderer_render_full(NebelRenderer *r, NebelAppState *app, NebelImage
     free(fog_a_full);
     return true;
 #endif
+}
+
+bool nebel_renderer_render_full(NebelRenderer *r, NebelAppState *app, NebelImage *out) {
+    return render_full_internal(r, app, false, out);
+}
+
+bool nebel_renderer_render_fog_only(NebelRenderer *r, NebelAppState *app, NebelImage *out) {
+    return render_full_internal(r, app, true, out);
 }

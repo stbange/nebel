@@ -15,6 +15,8 @@ uniform float u_height_falloff;
 uniform float u_horizon_y;
 uniform float u_depth_min;
 uniform float u_depth_max;
+uniform float u_depth_feather;
+uniform float u_layer_opacity;
 uniform vec3  u_airlight;
 uniform vec2  u_sun_pos;
 uniform float u_sun_strength;
@@ -228,13 +230,14 @@ void main() {
         : v_uv;
     vec4 prev = texture(u_prev, prev_uv);
     float m = texture(u_mask, v_uv).r;
-    if (m <= 0.0005 || u_density <= 0.0001) {
+    if (m <= 0.0005 || u_density <= 0.0001 || u_layer_opacity <= 0.0005) {
         frag_color = prev;
         return;
     }
 
     float d = texture(u_depth, v_uv).r;
-    float d_enter = smoothstep(u_depth_min - 0.03, u_depth_min + 0.06, d);
+    float df = max(0.02, u_depth_feather);
+    float d_enter = smoothstep(u_depth_min - df * 0.33, u_depth_min + df * 0.67, d);
     if (d_enter <= 0.0005) {
         frag_color = prev;
         return;
@@ -371,7 +374,7 @@ void main() {
         T *= (1.0 - step_op);
     }
 
-    float opacity = 1.0 - T;
+    float opacity = (1.0 - T) * u_layer_opacity;
 
     /* Intrinsic shadow softening (de-lighting harsh sun shadows inside thick fog) */
     vec3 base_rgb = prev.rgb;
@@ -383,7 +386,8 @@ void main() {
         base_rgb = clamp(mix(prev.rgb, delit, dl_w), 0.0, 1.5);
     }
 
-    vec3 col = clamp(base_rgb * T + accum_L, 0.0, 1.5);
+    vec3 full_col = clamp(base_rgb * T + accum_L, 0.0, 1.5);
+    vec3 col = clamp(mix(prev.rgb, full_col, u_layer_opacity), 0.0, 1.5);
     float accum = clamp(prev.a + opacity * (1.0 - prev.a), 0.0, 1.0);
     frag_color = vec4(col, accum);
 }

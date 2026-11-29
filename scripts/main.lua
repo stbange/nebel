@@ -4,10 +4,13 @@
 local i18n     = require("i18n")
 local tools    = require("tools")
 local presets  = require("presets")
+local tutorial = require("tutorial")
 local ui       = require("ui")
 local pipeline = require("pipeline")
 
 function on_init()
+    presets.load_custom()
+    tutorial.init()
     if nebel.layers.count() == 0 then
         local sample = pipeline.default_samples[1]
         if sample and nebel.io.load_sample(sample.path) then
