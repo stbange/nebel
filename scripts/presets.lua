@@ -304,8 +304,27 @@ function M.apply(name)
     return true
 end
 
-function M.save_custom()
-    local lines = {}
+local MAX_CUSTOM = 16
+
+local valid_keys = {}
+for _, k in ipairs(M.param_keys) do
+    valid_keys[k] = true
+end
+
+local function capture_current_params()
+    if nebel.layers.count() < 1 then return nil end
+    local idx = nebel.layers.active()
+    local p = {}
+    for _, k in ipairs(M.param_keys) do
+        local v = nebel.layers.get(idx, k)
+        if v ~= nil then p[k] = v end
+    end
+    return p
+end
+
+function M.serialize_text(custom_only)
+    local lines = { "# NEBEL_PRESET_V1" }
+    local wrote = 0
     for _, name in ipairs(M.custom_order) do
         local p = M.custom[name]
         if p then
@@ -315,51 +334,115 @@ function M.save_custom()
                     lines[#lines + 1] = string.format("%s=%.4f", k, p[k])
                 end
             end
+            wrote = wrote + 1
         end
     end
-    return nebel.io.write_pref_text("user_presets.txt", table.concat(lines, "\n") .. "\n")
+    if wrote == 0 and not custom_only then
+        local cur = capture_current_params()
+        if cur then
+            lines[#lines + 1] = "[Custom Look]"
+            for _, k in ipairs(M.param_keys) do
+                if cur[k] ~= nil then
+                    lines[#lines + 1] = string.format("%s=%.4f", k, cur[k])
+                end
+            end
+        end
+    end
+    return table.concat(lines, "\n") .. "\n"
+end
+
+function M.save_custom()
+    return nebel.io.write_pref_text("user_presets.txt", M.serialize_text(true))
+end
+
+local function parse_into_custom(raw)
+    if not raw or raw == "" then return 0, nil end
+    local cur = nil
+    local added = 0
+    local first_name = nil
+    for line in raw:gmatch("[^\r\n]+") do
+        local trimmed = line:match("^%s*(.-)%s*$")
+        if trimmed ~= "" and trimmed:sub(1, 1) ~= "#" then
+            local header = trimmed:match("^%[(.+)%]$")
+            if header and header ~= "" then
+                header = header:sub(1, 28)
+                if not M.custom[header] then
+                    if #M.custom_order < MAX_CUSTOM then
+                        M.custom[header] = {}
+                        M.custom_order[#M.custom_order + 1] = header
+                        cur = M.custom[header]
+                        added = added + 1
+                        if not first_name then first_name = header end
+                    else
+                        cur = nil
+                    end
+                else
+                    M.custom[header] = {}
+                    cur = M.custom[header]
+                    added = added + 1
+                    if not first_name then first_name = header end
+                end
+            elseif cur then
+                local k, v = trimmed:match("^([%w_]+)%s*=%s*([%-%.%d]+)$")
+                if k and v and valid_keys[k] then
+                    local num = tonumber(v)
+                    if num then cur[k] = num end
+                end
+            end
+        end
+    end
+    return added, first_name
 end
 
 function M.load_custom()
     M.custom_order = {}
     M.custom = {}
     local raw = nebel.io.read_pref_text("user_presets.txt")
-    if not raw or raw == "" then return end
-    local cur = nil
-    for line in raw:gmatch("[^\r\n]+") do
-        local header = line:match("^%[(.+)%]$")
-        if header and header ~= "" then
-            if not M.custom[header] and #M.custom_order < 8 then
-                M.custom[header] = {}
-                M.custom_order[#M.custom_order + 1] = header
-            end
-            cur = M.custom[header]
-        elseif cur then
-            local k, v = line:match("^([%w_]+)=([%-%.%d]+)$")
-            if k and v then
-                local num = tonumber(v)
-                if num then cur[k] = num end
-            end
+    parse_into_custom(raw)
+end
+
+function M.export_file()
+    local text = M.serialize_text(false)
+    if not text or text == "# NEBEL_PRESET_V1\n" then return false end
+    return nebel.io.export_presets(text)
+end
+
+function M.import_file()
+    nebel.io.import_presets()
+end
+
+function M.import_text(raw)
+    local count, first = parse_into_custom(raw)
+    if count > 0 then
+        M.save_custom()
+        if first and nebel.layers.count() > 0 then
+            M.apply(first)
         end
+        nebel.view.set_toast(i18n.t("status_preset_imported") .. " (" .. count .. ")", 2800)
+        nebel.view.set_status(i18n.t("status_preset_imported"))
+    end
+    return count
+end
+
+function M.poll_imports()
+    local raw = nebel.io.take_imported_presets()
+    if raw and raw ~= "" then
+        M.import_text(raw)
     end
 end
 
 function M.save_current()
-    if nebel.layers.count() < 1 or #M.custom_order >= 8 then
+    if nebel.layers.count() < 1 or #M.custom_order >= MAX_CUSTOM then
         return nil
     end
-    local idx = nebel.layers.active()
     local n = #M.custom_order + 1
     local name = "Look " .. n
     while M.custom[name] do
         n = n + 1
         name = "Look " .. n
     end
-    local p = {}
-    for _, k in ipairs(M.param_keys) do
-        local v = nebel.layers.get(idx, k)
-        if v ~= nil then p[k] = v end
-    end
+    local p = capture_current_params()
+    if not p then return nil end
     M.custom[name] = p
     M.custom_order[#M.custom_order + 1] = name
     M.active_name = name

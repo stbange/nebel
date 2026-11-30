@@ -77,6 +77,10 @@ void nebel_app_free(NebelAppState *app) {
     free_image_buffers(app);
     nebel_image_free(&app->fog_struct_tex);
     nebel_undo_free(&app->undo);
+    free(app->preset_export_text);
+    free(app->preset_import_text);
+    app->preset_export_text = NULL;
+    app->preset_import_text = NULL;
 }
 
 void nebel_app_set_status(NebelAppState *app, const char *msg) {

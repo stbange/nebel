@@ -591,18 +591,16 @@ local function draw_desktop_sidebar(vw, vh)
     local custom_rows = #presets.custom_order
     local c1_h = 38
     if M.sec_open.presets then
-        -- header(24) + gap(6) + Classic lbl(15) + 2 rows(52) + Wesch lbl(17) + 2 rows(52) + bottom(8)
-        c1_h = 8 + 24 + 6 + 15 + 52 + 17 + 52 + 8
-        if custom_rows > 0 then
-            c1_h = c1_h + 17 + custom_rows * 26
-        end
+        -- header(24) + gap(6) + Classic lbl(15) + 2 rows(52) + Wesch lbl(17) + 2 rows(52)
+        -- + Custom lbl(17) + Load/Save row(26) + custom_rows*26 + bottom(8)
+        c1_h = 8 + 24 + 6 + 15 + 52 + 17 + 52 + 17 + 26 + custom_rows * 26 + 8
     end
     nebel.ui.card(card_x, y, card_w, c1_h)
     local cy = y + 7
     if draw_card_header(601, in_x, cy, iw - 84, i18n.t("sec_presets"), M.sec_open.presets) then
         M.sec_open.presets = not M.sec_open.presets
     end
-    if nebel.ui.button(602, in_x + iw - 80, cy, 80, 24, i18n.t("btn_save_preset"), false, -1, lcount < 1 or custom_rows >= 8) then
+    if nebel.ui.button(602, in_x + iw - 80, cy, 80, 24, i18n.t("btn_save_preset"), false, -1, lcount < 1 or custom_rows >= 16) then
         presets.save_current()
     end
     tip("tip_save_preset")
@@ -630,19 +628,27 @@ local function draw_desktop_sidebar(vw, vh)
         end
         cy = cy + 54
 
-        if custom_rows > 0 then
-            nebel.ui.label(in_x, cy, i18n.t("sec_presets_custom"), 0.62, 0.78, 0.90, 1.0)
-            cy = cy + 15
-            for i = 1, custom_rows do
-                local cname = presets.custom_order[i]
-                if cname then
-                    draw_preset_pill(350 + i, in_x, cy, iw - 28, 22, cname, cname)
-                    if nebel.ui.button(370 + i, in_x + iw - 24, cy, 24, 22, "X", false, -1) then
-                        presets.delete_custom(cname)
-                        break
-                    end
-                    cy = cy + 26
+        nebel.ui.label(in_x, cy, i18n.t("sec_presets_custom"), 0.62, 0.78, 0.90, 1.0)
+        cy = cy + 15
+        if nebel.ui.button(610, in_x, cy, pw, 22, i18n.t("btn_load_presets"), false, -1) then
+            presets.import_file()
+        end
+        tip("tip_load_presets")
+        if nebel.ui.button(611, in_x + pw + 6, cy, pw, 22, i18n.t("btn_export_presets"), false, -1, lcount < 1 and custom_rows == 0) then
+            presets.export_file()
+        end
+        tip("tip_export_presets")
+        cy = cy + 26
+
+        for i = 1, custom_rows do
+            local cname = presets.custom_order[i]
+            if cname then
+                draw_preset_pill(350 + i, in_x, cy, iw - 28, 22, cname, cname)
+                if nebel.ui.button(370 + i, in_x + iw - 24, cy, 24, 22, "X", false, -1) then
+                    presets.delete_custom(cname)
+                    break
                 end
+                cy = cy + 26
             end
         end
     end
@@ -1081,13 +1087,24 @@ local function draw_mobile_drawer(vw, vh)
         if rw then nebel.view.push_undo() end
 
     elseif M.mobile_tab == "presets" then
-        -- Full-name 2x4 preset grid with swatch mood bars (never truncated!)
+        -- Full-name 2x4 preset grid with swatch mood bars + Save / Load / Export row
         local pw = (vw - 22) * 0.5
         for i, pname in ipairs(presets.order) do
             local col = (i - 1) % 2
             local row = math.floor((i - 1) / 2)
             local plbl = i18n.t(presets.label_keys[pname] or pname)
-            draw_preset_pill(460 + i, 8 + col * (pw + 6), cy + row * 29, pw, 26, pname, plbl)
+            draw_preset_pill(460 + i, 8 + col * (pw + 6), cy + row * 24, pw, 22, pname, plbl)
+        end
+        local bw3 = (vw - 28) / 3
+        local by3 = cy + 98
+        if nebel.ui.button(475, 8, by3, bw3, 24, i18n.t("btn_save_preset"), false, -1, lcount < 1) then
+            presets.save_current()
+        end
+        if nebel.ui.button(476, 8 + bw3 + 6, by3, bw3, 24, i18n.t("btn_load_presets"), false, -1) then
+            presets.import_file()
+        end
+        if nebel.ui.button(477, 8 + 2 * (bw3 + 6), by3, bw3, 24, i18n.t("btn_export_presets"), false, -1, lcount < 1 and #presets.custom_order == 0) then
+            presets.export_file()
         end
 
     elseif M.mobile_tab == "layers" then
@@ -1122,6 +1139,7 @@ local function draw_mobile_drawer(vw, vh)
 end
 
 function M.draw(vw, vh)
+    presets.poll_imports()
     M.show_sun_guide = false
     M.show_horizon_guide = false
 

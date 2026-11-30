@@ -1423,6 +1423,8 @@ static void test_v31_features(void) {
         "local pr = require('presets')\n"
         "local cname = pr.save_current(); assert(cname ~= nil)\n"
         "pr.load_custom(); assert(#pr.custom_order >= 1)\n"
+        "assert(pr.export_file()); assert(not nebel.io.export_presets(''))\n"
+        "pr.import_file(); assert(nebel.io.take_imported_presets() == nil)\n"
         "assert(pr.apply(cname)); assert(pr.delete_custom(cname))\n"
         "local ui = require('ui')\n"
         "ui.file_menu_open = true; ui.export_menu_open = true\n"
@@ -1432,6 +1434,16 @@ static void test_v31_features(void) {
         "assert(type(nebel.ui.wheel_y()) == 'number')\n"
         "nebel.ui.tooltip('Tooltip coverage')\n";
     CHECK(nebel_lua_eval(&lua, v31_lua));
+    CHECK(app.req_export_presets && app.preset_export_text != NULL);
+    CHECK(app.req_import_presets);
+    CHECK(strstr(app.preset_export_text, "# NEBEL_PRESET_V1") != NULL);
+    /* Feed exported preset text back through preset_import_text -> poll_imports() */
+    app.preset_import_text = app.preset_export_text;
+    app.preset_export_text = NULL;
+    app.req_export_presets = false;
+    app.req_import_presets = false;
+    CHECK(nebel_lua_eval(&lua, "local pr = require('presets'); pr.poll_imports(); assert(#pr.custom_order >= 1); assert(pr.delete_custom(pr.custom_order[1]))"));
+    CHECK(app.preset_import_text == NULL);
 
     /* Draw Desktop UI with popovers, Detail expanded, Depth + Split + Before + Shortcuts tab */
     app.show_depth = true;

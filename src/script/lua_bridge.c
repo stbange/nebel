@@ -432,6 +432,27 @@ static bool is_safe_pref_name(const char *s) {
     }
     return strstr(s, "..") == NULL;
 }
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+EM_JS(void, nebel_js_write_pref_key, (const char *name, const char *text), {
+    try {
+        if (name && text && window.localStorage) {
+            window.localStorage.setItem("nebel_pref_" + UTF8ToString(name), UTF8ToString(text));
+        }
+    } catch (_) {}
+});
+EM_JS(char *, nebel_js_read_pref_key, (const char *name), {
+    try {
+        var s = (name && window.localStorage && window.localStorage.getItem("nebel_pref_" + UTF8ToString(name))) || "";
+        if (!s) return 0;
+        var len = lengthBytesUTF8(s) + 1;
+        var ptr = _malloc(len);
+        stringToUTF8(s, ptr, len);
+        return ptr;
+    } catch (_) { return 0; }
+});
+#endif
+
 static int l_io_open_photo(lua_State *L) { get_app(L)->req_open_dialog = true; return 0; }
 static int l_io_export_png(lua_State *L) { get_app(L)->req_export_png = true; return 0; }
 static int l_io_export_jpg(lua_State *L) {
@@ -445,11 +466,50 @@ static int l_io_export_tiff16(lua_State *L) { get_app(L)->req_export_tiff16 = tr
 static int l_io_export_fog_png16(lua_State *L) { get_app(L)->req_export_fog_png16 = true; return 0; }
 static int l_io_save_project(lua_State *L) { get_app(L)->req_save_project = true; return 0; }
 static int l_io_open_project(lua_State *L) { get_app(L)->req_open_project = true; return 0; }
+static int l_io_export_presets(lua_State *L) {
+    NebelAppState *app = get_app(L);
+    size_t len = 0;
+    const char *text = luaL_checklstring(L, 1, &len);
+    if (!text || len == 0 || len > 262144u) { lua_pushboolean(L, 0); return 1; }
+    char *copy = (char *)malloc(len + 1u);
+    if (!copy) { lua_pushboolean(L, 0); return 1; }
+    memcpy(copy, text, len);
+    copy[len] = '\0';
+    free(app->preset_export_text);
+    app->preset_export_text = copy;
+    app->req_export_presets = true;
+    lua_pushboolean(L, 1);
+    return 1;
+}
+static int l_io_import_presets(lua_State *L) {
+    get_app(L)->req_import_presets = true;
+    return 0;
+}
+static int l_io_take_imported_presets(lua_State *L) {
+    NebelAppState *app = get_app(L);
+    if (!app->preset_import_text) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushstring(L, app->preset_import_text);
+    free(app->preset_import_text);
+    app->preset_import_text = NULL;
+    return 1;
+}
 static int l_io_reload_scripts(lua_State *L) { get_app(L)->req_reload_scripts = true; return 0; }
 static int l_io_read_pref_text(lua_State *L) {
     NebelAppState *app = get_app(L);
     const char *name = luaL_checkstring(L, 1);
-    if (!app->pref_dir[0] || !is_safe_pref_name(name)) { lua_pushnil(L); return 1; }
+    if (!is_safe_pref_name(name)) { lua_pushnil(L); return 1; }
+#if defined(__EMSCRIPTEN__)
+    (void)app;
+    char *js_s = nebel_js_read_pref_key(name);
+    if (!js_s) { lua_pushnil(L); return 1; }
+    lua_pushstring(L, js_s);
+    free(js_s);
+    return 1;
+#else
+    if (!app->pref_dir[0]) { lua_pushnil(L); return 1; }
     char path[640];
     snprintf(path, sizeof(path), "%s/%s", app->pref_dir, name);
     FILE *f = fopen(path, "rb");
@@ -466,16 +526,24 @@ static int l_io_read_pref_text(lua_State *L) {
     lua_pushlstring(L, buf, got);
     free(buf);
     return 1;
+#endif
 }
 static int l_io_write_pref_text(lua_State *L) {
     NebelAppState *app = get_app(L);
     const char *name = luaL_checkstring(L, 1);
     size_t len = 0;
     const char *text = luaL_checklstring(L, 2, &len);
-    if (!app->pref_dir[0] || !is_safe_pref_name(name) || len > 262144u) {
+    if (!is_safe_pref_name(name) || len > 262144u) {
         lua_pushboolean(L, 0);
         return 1;
     }
+#if defined(__EMSCRIPTEN__)
+    (void)app;
+    nebel_js_write_pref_key(name, text);
+    lua_pushboolean(L, 1);
+    return 1;
+#else
+    if (!app->pref_dir[0]) { lua_pushboolean(L, 0); return 1; }
     char path[640];
     snprintf(path, sizeof(path), "%s/%s", app->pref_dir, name);
     FILE *f = fopen(path, "wb");
@@ -483,6 +551,7 @@ static int l_io_write_pref_text(lua_State *L) {
     if (f) fclose(f);
     lua_pushboolean(L, ok);
     return 1;
+#endif
 }
 static int l_io_load_sample(lua_State *L) {
     NebelAppState *app = get_app(L);
@@ -751,6 +820,8 @@ static void register_api(lua_State *L) {
         {"export_png16", l_io_export_png16}, {"export_tiff16", l_io_export_tiff16},
         {"export_fog_png16", l_io_export_fog_png16},
         {"save_project", l_io_save_project}, {"open_project", l_io_open_project},
+        {"export_presets", l_io_export_presets}, {"import_presets", l_io_import_presets},
+        {"take_imported_presets", l_io_take_imported_presets},
         {"read_pref_text", l_io_read_pref_text}, {"write_pref_text", l_io_write_pref_text},
         {"reload_scripts", l_io_reload_scripts}, {NULL, NULL}
     };

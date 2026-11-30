@@ -332,6 +332,24 @@ static void handle_events(NebelRuntime *rt, int vw, int vh) {
                     } else {
                         nebel_app_set_status_key(&rt->app, "status_load_failed", "Failed to load project");
                     }
+                } else if (ext && strcmp(ext, ".nebelpreset") == 0) {
+                    FILE *pf = fopen(ev.drop.data, "rb");
+                    if (pf) {
+                        fseek(pf, 0, SEEK_END);
+                        long sz = ftell(pf);
+                        if (sz > 0 && sz <= 262144L) {
+                            rewind(pf);
+                            char *buf = (char *)malloc((size_t)sz + 1u);
+                            if (buf) {
+                                size_t got = fread(buf, 1u, (size_t)sz, pf);
+                                buf[got] = '\0';
+                                free(rt->app.preset_import_text);
+                                rt->app.preset_import_text = buf;
+                                nebel_app_set_status_key(&rt->app, "status_preset_imported", "Imported custom presets");
+                            }
+                        }
+                        fclose(pf);
+                    }
                 } else {
                     nebel_app_load_image_file(&rt->app, ev.drop.data);
                 }

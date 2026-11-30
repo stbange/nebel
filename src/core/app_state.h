@@ -116,6 +116,10 @@ typedef struct {
     bool req_export_fog_png16;
     bool req_save_project;
     bool req_open_project;
+    bool req_export_presets;
+    bool req_import_presets;
+    char *preset_export_text;
+    char *preset_import_text;
     int req_jpg_quality;
     bool req_auto_depth;
     bool req_hd_depth;
