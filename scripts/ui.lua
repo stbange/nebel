@@ -164,7 +164,7 @@ local function draw_canvas_overlays(vw, vh, touch)
             nebel.ui.line(x0, hy, x1, hy, 1.5, 0.62, 0.88, 1.00, 0.72)
             x0 = x0 + seg
         end
-        nebel.ui.panel(cx + 8, hy - 22, 118, 18, 0.06, 0.08, 0.12, 0.86)
+        nebel.ui.panel(cx + 8, hy - 22, 118, 18, 0.06, 0.08, 0.12, 0.86, true)
         nebel.ui.label(cx + 14, hy - 19, i18n.t("sl_horizon_y"), 0.76, 0.92, 1.00, 1.0)
     end
 
@@ -178,17 +178,23 @@ local function draw_canvas_overlays(vw, vh, touch)
         nebel.ui.ring(sx1, sy1, 5, 0.46, 0.82, 1.00, 0.92)
     end
 
-    -- 4. Split View draggable handle + Before / After badges
+    -- 4. Split View draggable handle + Before / After badges (passthrough so handle is draggable!)
     if nebel.view.split_enabled() and not nebel.view.show_before() then
         local spx = cx + nebel.view.split_pos() * cw
         local spy = cy + ch * 0.5
-        nebel.ui.panel(spx - 19, spy - 12, 38, 24, 0.08, 0.11, 0.16, 0.92)
-        nebel.ui.label(spx - 12, spy - 6, "< >", 0.92, 0.96, 1.00, 1.0)
+        local mx, my = nebel.ui.pointer_pos()
+        local over_split = math.abs(mx - spx) <= 22 and my >= cy and my <= cy + ch
+        if over_split then
+            nebel.ui.panel(spx - 20, spy - 13, 40, 26, 0.24, 0.52, 0.78, 0.96, true)
+        else
+            nebel.ui.panel(spx - 19, spy - 12, 38, 24, 0.08, 0.11, 0.16, 0.92, true)
+        end
+        nebel.ui.label(spx - 12, spy - 6, "< >", 0.94, 0.97, 1.00, 1.0)
         -- Before / After badges at top of photo frame
         local by = math.max(top_h + 6, cy + 8)
-        nebel.ui.panel(cx + 8, by, 68, 20, 0.07, 0.09, 0.12, 0.82)
+        nebel.ui.panel(cx + 8, by, 68, 20, 0.07, 0.09, 0.12, 0.82, true)
         nebel.ui.label(cx + 16, by + 4, i18n.t("lbl_before"), 0.86, 0.90, 0.95, 1.0)
-        nebel.ui.panel(cx + cw - 76, by, 68, 20, 0.07, 0.09, 0.12, 0.82)
+        nebel.ui.panel(cx + cw - 76, by, 68, 20, 0.07, 0.09, 0.12, 0.82, true)
         nebel.ui.label(cx + cw - 68, by + 4, i18n.t("lbl_after"), 0.58, 0.86, 1.00, 1.0)
     end
 
@@ -197,7 +203,7 @@ local function draw_canvas_overlays(vw, vh, touch)
         local bw = 96
         local bx = cx + (cw - bw) * 0.5
         local by = math.max(top_h + 8, cy + 10)
-        nebel.ui.panel(bx, by, bw, 24, 0.10, 0.13, 0.18, 0.92)
+        nebel.ui.panel(bx, by, bw, 24, 0.10, 0.13, 0.18, 0.92, true)
         nebel.ui.label(bx + 22, by + 6, i18n.t("lbl_before"), 1.00, 0.86, 0.48, 1.0)
     end
 
@@ -208,8 +214,8 @@ local function draw_canvas_overlays(vw, vh, touch)
         local area_w = touch and vw or (vw - 294)
         local tx = (area_w - tw) * 0.5
         local ty = top_h + 10
-        nebel.ui.panel(tx - 1, ty - 1, tw + 2, 28, 0.86, 0.56, 0.18, 0.92)
-        nebel.ui.panel(tx, ty, tw, 26, 0.08, 0.10, 0.14, 0.95)
+        nebel.ui.panel(tx - 1, ty - 1, tw + 2, 28, 0.86, 0.56, 0.18, 0.92, true)
+        nebel.ui.panel(tx, ty, tw, 26, 0.08, 0.10, 0.14, 0.95, true)
         nebel.ui.label(tx + 12, ty + 7, toast, 0.98, 0.94, 0.86, 1.0)
     end
 
@@ -230,7 +236,7 @@ local function draw_canvas_overlays(vw, vh, touch)
         local hw = clamp(#txt * 7.4 + 24, 180, area_w - 30)
         local hx = (area_w - hw) * 0.5
         local hy = vh - 62
-        nebel.ui.panel(hx, hy, hw, 24, 0.07, 0.09, 0.13, 0.90)
+        nebel.ui.panel(hx, hy, hw, 24, 0.07, 0.09, 0.13, 0.90, true)
         nebel.ui.label(hx + 12, hy + 6, txt, 0.78, 0.92, 1.00, 1.0)
     end
 end

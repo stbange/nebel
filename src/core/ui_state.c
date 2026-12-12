@@ -193,10 +193,10 @@ void nebel_ui_pop_clip(NebelUiState *ui) {
     push_cmd(ui, &cmd);
 }
 
-void nebel_ui_panel(NebelUiState *ui, float x, float y, float w, float h,
-                    float r, float g, float b, float a) {
+void nebel_ui_panel_ex(NebelUiState *ui, float x, float y, float w, float h,
+                       float r, float g, float b, float a, bool block_input) {
     if (!ui) return;
-    if (pt_in_widget(ui, x, y, w, h)) {
+    if (block_input && pt_in_widget(ui, x, y, w, h)) {
         ui->pointer_over_ui = true;
     }
     NebelUiDrawCmd cmd = {0};
@@ -205,6 +205,11 @@ void nebel_ui_panel(NebelUiState *ui, float x, float y, float w, float h,
     cmd.radius = 6.0f;
     cmd.color[0] = r; cmd.color[1] = g; cmd.color[2] = b; cmd.color[3] = a;
     push_cmd(ui, &cmd);
+}
+
+void nebel_ui_panel(NebelUiState *ui, float x, float y, float w, float h,
+                    float r, float g, float b, float a) {
+    nebel_ui_panel_ex(ui, x, y, w, h, r, g, b, a, true);
 }
 
 void nebel_ui_card(NebelUiState *ui, float x, float y, float w, float h) {

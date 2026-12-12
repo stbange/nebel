@@ -68,6 +68,8 @@ void nebel_ui_pop_clip(NebelUiState *ui);
 
 void nebel_ui_panel(NebelUiState *ui, float x, float y, float w, float h,
                     float r, float g, float b, float a);
+void nebel_ui_panel_ex(NebelUiState *ui, float x, float y, float w, float h,
+                       float r, float g, float b, float a, bool block_input);
 void nebel_ui_card(NebelUiState *ui, float x, float y, float w, float h);
 void nebel_ui_label(NebelUiState *ui, float x, float y, const char *text,
                     float r, float g, float b, float a);

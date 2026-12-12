@@ -1458,6 +1458,18 @@ static void test_v31_features(void) {
 
     app.render_phase = NEBEL_PHASE_DONE;
     app.show_before = false;
+    /* Regression: hovering directly over Split View < > pill must NOT block dragging! */
+    CHECK(nebel_lua_eval(&lua, "local u=require('ui'); u.file_menu_open=false; u.export_menu_open=false; require('tutorial').open=false"));
+    {
+        float cx = 0, cy = 0, cw = 0, ch = 0;
+        nebel_app_canvas_rect(&app, 1280, 760, &cx, &cy, &cw, &ch);
+        float spx = cx + app.split_pos * cw;
+        float spy = cy + ch * 0.5f;
+        nebel_ui_begin_frame(&app.ui, 1280, 760, spx, spy, false, false, false);
+        CHECK(nebel_lua_on_ui(&lua, 1280, 760));
+        nebel_ui_end_frame(&app.ui);
+        CHECK(!app.ui.pointer_over_ui);
+    }
     /* Exercise new keyboard shortcuts: G, I, +, -, Shift++, Shift+-, 1, Ctrl+O/S/E, ESC popover */
     CHECK(nebel_lua_on_key(&lua, "G", false, false));
     CHECK(nebel_lua_on_key(&lua, "I", false, false));

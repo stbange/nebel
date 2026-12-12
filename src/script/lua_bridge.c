@@ -578,11 +578,13 @@ static int l_ui_pop_clip(lua_State *L) {
 }
 static int l_ui_panel(lua_State *L) {
     NebelAppState *app = get_app(L);
-    nebel_ui_panel(&app->ui,
+    bool passthrough = lua_toboolean(L, 9) != 0;
+    nebel_ui_panel_ex(&app->ui,
         (float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2),
         (float)luaL_checknumber(L, 3), (float)luaL_checknumber(L, 4),
         (float)luaL_optnumber(L, 5, 0.08), (float)luaL_optnumber(L, 6, 0.09),
-        (float)luaL_optnumber(L, 7, 0.11), (float)luaL_optnumber(L, 8, 0.94));
+        (float)luaL_optnumber(L, 7, 0.11), (float)luaL_optnumber(L, 8, 0.94),
+        !passthrough);
     return 0;
 }
 static int l_ui_card(lua_State *L) {

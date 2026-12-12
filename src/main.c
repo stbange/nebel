@@ -132,6 +132,15 @@ static void load_app_prefs(NebelAppState *app) {
 #endif
 }
 
+static bool hit_split_handle(const NebelAppState *app, int vw, int vh,
+                             float sx, float u, float px_radius, float uv_radius) {
+    if (!app || !app->split_enabled || app->show_before) return false;
+    float cx = 0.0f, cy = 0.0f, cw = 0.0f, ch = 0.0f;
+    nebel_app_canvas_rect(app, vw, vh, &cx, &cy, &cw, &ch);
+    float spx = cx + app->split_pos * cw;
+    return fabsf(sx - spx) <= px_radius || fabsf(u - app->split_pos) < uv_radius;
+}
+
 static void handle_events(NebelRuntime *rt, int vw, int vh) {
     rt->mouse_pressed = false;
     rt->mouse_released = false;
@@ -194,8 +203,8 @@ static void handle_events(NebelRuntime *rt, int vw, int vh) {
             } else if (rt->split_dragging) {
                 float u = 0.5f, v = 0.5f;
                 nebel_app_screen_to_photo(&rt->app, vw, vh, rt->mouse_x, rt->mouse_y, &u, &v);
-                if (u < 0.05f) u = 0.05f;
-                if (u > 0.95f) u = 0.95f;
+                if (u < 0.02f) u = 0.02f;
+                if (u > 0.98f) u = 0.98f;
                 rt->app.split_pos = u;
             } else if (rt->app.stroke_in_progress && !rt->app.touch.touch_mode && !rt->app.ui.modal_active) {
                 float u = 0.0f, v = 0.0f;
@@ -221,7 +230,7 @@ static void handle_events(NebelRuntime *rt, int vw, int vh) {
                 float u = 0.0f, v = 0.0f;
                 if (!rt->app.ui.pointer_over_ui && !rt->app.ui.modal_active &&
                     nebel_app_screen_to_photo(&rt->app, vw, vh, rt->mouse_x, rt->mouse_y, &u, &v)) {
-                    if (rt->app.split_enabled && fabsf(u - rt->app.split_pos) < 0.035f) {
+                    if (hit_split_handle(&rt->app, vw, vh, rt->mouse_x, u, 22.0f, 0.035f)) {
                         rt->split_dragging = true;
                     } else if (!rt->app.touch.touch_mode) {
                         bool alt = (SDL_GetModState() & SDL_KMOD_ALT) != 0;
@@ -276,9 +285,9 @@ static void handle_events(NebelRuntime *rt, int vw, int vh) {
             rt->mouse_down = true; rt->mouse_pressed = true;
             if (rt->app.ui.modal_active) break;
             float u = 0.0f, v = 0.0f;
-            if (rt->app.split_enabled && !rt->app.ui.pointer_over_ui &&
+            if (!rt->app.ui.pointer_over_ui &&
                 nebel_app_screen_to_photo(&rt->app, vw, vh, fx, fy, &u, &v) &&
-                fabsf(u - rt->app.split_pos) < 0.055f) {
+                hit_split_handle(&rt->app, vw, vh, fx, u, 28.0f, 0.055f)) {
                 rt->split_dragging = true;
                 break;
             }
@@ -296,8 +305,8 @@ static void handle_events(NebelRuntime *rt, int vw, int vh) {
             if (rt->split_dragging) {
                 float u = 0.5f, v = 0.5f;
                 nebel_app_screen_to_photo(&rt->app, vw, vh, fx, fy, &u, &v);
-                if (u < 0.05f) u = 0.05f;
-                if (u > 0.95f) u = 0.95f;
+                if (u < 0.02f) u = 0.02f;
+                if (u > 0.98f) u = 0.98f;
                 rt->app.split_pos = u;
                 break;
             }
