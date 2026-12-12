@@ -107,12 +107,12 @@ jobs:
             fi
           else
             curl -fsSL "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/${ORT_VER}/microsoft.ml.onnxruntime.directml.${ORT_VER}.nupkg" -o ort_dml.zip
-            unzip -qo ort_dml.zip "runtimes/win-x64/native/*.dll" -d ort_dml
+            powershell -Command "Expand-Archive -Force -Path 'ort_dml.zip' -DestinationPath 'ort_dml'"
             cp ort_dml/runtimes/win-x64/native/*.dll "$STAGE/"
             rm -rf ort_dml.zip ort_dml
 
             curl -fsSL "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg" -o ai_dml.zip
-            unzip -qo ai_dml.zip "bin/x64-win/DirectML.dll" -d ai_dml
+            powershell -Command "Expand-Archive -Force -Path 'ai_dml.zip' -DestinationPath 'ai_dml'"
             cp ai_dml/bin/x64-win/DirectML.dll "$STAGE/"
             rm -rf ai_dml.zip ai_dml
           fi
